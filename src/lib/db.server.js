@@ -4,6 +4,7 @@ const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParti
 const HOST_USERNAME = 'host@123';
 const HOST_EMAIL = 'host@local.invalid';
 const HOST_PASSWORD = 'host@123456';
+const PASSWORD_HASH_ITERATIONS = 100000;
 const tableName = (name) => {
   if (!TABLES.includes(name)) throw new Error(`Unknown entity: ${name}`);
   return `entity_${name.toLowerCase()}`;
@@ -87,5 +88,5 @@ export async function loginUser(identifier,password) {
   }
   return {user:{id:u.id,email:u.email,full_name:u.display_name,role:u.role},token:await createSession(u.id)};
 }
-async function passwordHash(password,salt) { const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']); const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:210000,hash:'SHA-256'},material,256); return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
+async function passwordHash(password,salt) { const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']); const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:PASSWORD_HASH_ITERATIONS,hash:'SHA-256'},material,256); return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 export async function revokeSession(request) { const token=request.headers.get('authorization')?.replace(/^Bearer\s+/i,'')||request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1]; if(token) await db().prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256(decodeURIComponent(token))).run(); }
