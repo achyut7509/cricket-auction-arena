@@ -73,6 +73,24 @@ function RoomPage() {
     const { room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, poolStats, mySealedBid, nextMinBid, maxBid } = state;
     const isMember = state.isMember;
 
+    const runBid = async (amount, idempotencyKey, allIn = false, customBid = false) => {
+        try {
+            const res = await bid({ data: { roomCode: code, amount, idempotencyKey, allIn, customBid } });
+            if (res && res.ok === false) {
+                toast.error(res.error || "Bid rejected. Refreshing the latest auction state.");
+                await refresh();
+                return res;
+            }
+            toast.success(`Bid ₹${res?.acceptedAmount ?? amount} accepted`);
+            await refresh();
+            return res;
+        } catch (e) {
+            toast.error(e.message || "Bid request failed. Refreshing the latest auction state.");
+            await refresh();
+            return null;
+        }
+    };
+
     const run = async (key, fn, success) => {
         setBusy(key);
         try {
@@ -126,7 +144,7 @@ function RoomPage() {
                     serverOffset={serverOffset}
                     busy={busy} code={code}
                     onNominate={(key) => run("nominate", () => nominate({ data: { roomCode: code, playerKey: key } }))}
-                    onBid={(amount, key, allIn = false, customBid = false) => run("bid", () => bid({ data: { roomCode: code, amount, idempotencyKey: key, allIn, customBid } }), (res) => res?.adjusted ? `Bid updated to ₹${res.acceptedAmount} because another bid landed first.` : `Bid ₹${res?.acceptedAmount ?? amount} accepted`)}
+                    onBid={runBid}
                     onSealedBid={(amount) => run("sealed", () => sealed({ data: { roomCode: code, amount } }), "Sealed bid locked in")}
                     onPause={() => run("pause", () => pause({ data: { roomCode: code } }), "Auction paused")}
                     onResume={() => run("resume", () => resume({ data: { roomCode: code } }), "Auction resumed")}

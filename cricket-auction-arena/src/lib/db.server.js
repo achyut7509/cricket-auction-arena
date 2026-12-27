@@ -158,7 +158,22 @@ export function entityStore(database = null) {
         await ensureEntityTable(D, 'entity_auctionbid');
         const old = await this.get(roomId);
         if (!old) return null;
-        const merged = { ...old, ...patch, lot_seq: Number(expectedLotSeq) + 1, auction_version: Number(old.auction_version || 0) + 1 };
+        const acceptanceNow = Date.now();
+        const previousDeadline = Number(old.lot_ends_at || 0);
+        const remainingAtAcceptance = previousDeadline - acceptanceNow;
+        const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance <= 15_000;
+        const merged = {
+          ...old,
+          ...patch,
+          // The D1 transaction owns the authoritative extension decision. A bid
+          // above 15s preserves the original deadline; a valid final-window bid
+          // gets exactly 15s from this server-side acceptance attempt.
+          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
+          last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
+          timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
+          lot_seq: Number(expectedLotSeq) + 1,
+          auction_version: Number(old.auction_version || 0) + 1,
+        };
         delete merged.id; delete merged.created_date;
         const nowIso = new Date().toISOString();
         const nowMs = Date.now();
@@ -183,9 +198,29 @@ export function entityStore(database = null) {
             SELECT 1 FROM entity_auctionroom
             WHERE id=? AND json_extract(data, '$.last_bid_idempotency_key')=?
               AND COALESCE(CAST(json_extract(data, '$.lot_seq') AS INTEGER),0)=?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM entity_auctionbid
+            WHERE json_extract(data, '$.room_id')=?
+              AND json_extract(data, '$.idempotency_key')=?
           )`)
-          .bind(bidId, json(bidPayload), nowIso, nowIso, String(roomId), String(bid.idempotency_key), Number(expectedLotSeq) + 1);
-        const results = await D.batch([update, insert]);
+          .bind(bidId, json(bidPayload), nowIso, nowIso, String(roomId), String(bid.idempotency_key), Number(expectedLotSeq) + 1, String(roomId), String(bid.idempotency_key));
+        // Keep bid-history winner transitions inside the same D1 batch as the
+        // room CAS and new bid insert. Concurrent requests can never mark a newer
+        // winning bid as outbid after a later request has already committed.
+        const markPreviousOutbid = D.prepare(`UPDATE entity_auctionbid
+          SET data=json_set(data, '$.status', 'outbid'), updated_date=?
+          WHERE json_extract(data, '$.room_id')=?
+            AND json_extract(data, '$.player_key')=?
+            AND json_extract(data, '$.status')='winning'
+            AND json_extract(data, '$.idempotency_key')<>?
+            AND EXISTS (
+              SELECT 1 FROM entity_auctionroom
+              WHERE id=? AND json_extract(data, '$.last_bid_idempotency_key')=?
+                AND COALESCE(CAST(json_extract(data, '$.lot_seq') AS INTEGER),0)=?
+            )`)
+          .bind(nowIso, String(roomId), String(bid.player_key), String(bid.idempotency_key), String(roomId), String(bid.idempotency_key), Number(expectedLotSeq) + 1);
+        const results = await D.batch([update, insert, markPreviousOutbid]);
         const roomChanges = Number(results?.[0]?.meta?.changes || 0);
         const bidChanges = Number(results?.[1]?.meta?.changes || 0);
         if (roomChanges !== 1 || bidChanges !== 1) return null;

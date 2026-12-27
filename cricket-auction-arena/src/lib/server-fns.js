@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { getNextMinimumBid, isValidIncrementBid, isFinalRequiredSlot, normalizeCustomBid, getLotEndAfterBid, getInitialOpenBidDeadline, FINAL_BID_WINDOW_SECONDS } from "@/lib/bid-rules";
+import { getNextMinimumBid, isValidIncrementBid, isFinalRequiredSlot, normalizeCustomBid, getInitialOpenBidDeadline } from "@/lib/bid-rules";
 import { publishRoomUpdate } from "@/lib/db.server";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
@@ -52,7 +52,7 @@ function publicRoomState(room) {
         "current_lot_name", "current_lot_base", "current_high_bid", "current_high_bidder_id",
         "current_high_bidder_name", "bid_count", "lot_ends_at", "hold_ends_at", "paused_remaining",
         "auction_version", "lot_seq", "sold_count", "unsold_count", "pool_size", "event_sequence",
-        "last_bid_extended_at", "timer_extension_count", "base_bid_increment",
+        "last_bid_extended_at", "timer_extension_count", "base_bid_increment", "recent_bids",
         "unsold_round_started", "last_sold_name", "last_sold_price", "last_sold_to",
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
@@ -840,8 +840,6 @@ export const placeBid = createServerFn({ method: 'POST' })
             if (room.status !== 'AUCTION_LIVE' || room.current_lot_status !== 'live') return { ok: false, error: 'Bidding is closed for this lot.' };
             const now = Date.now();
             if (now >= Number(room.lot_ends_at || 0)) return { ok: false, error: 'Time is up for this lot.', settle: true };
-            if (room.current_high_bidder_id === me.id) return { ok: false, error: 'You already hold the highest bid.' };
-
             const maximumCalculation = await calculateMaximumBid(db, room, me);
             if (maximumCalculation.insufficientPool) return { ok: false, error: 'There are not enough eligible players left to complete the mandatory squad.', insufficientPool: true };
             cap = maximumCalculation.amount;
@@ -878,7 +876,6 @@ export const placeBid = createServerFn({ method: 'POST' })
             }
             if (acceptedAmount > cap) return { ok: false, error: `Your next valid bid is ${acceptedAmount}, but your maximum affordable bid is ${cap}.`, maximum: cap, minimum };
 
-            const endsAt = getLotEndAfterBid(room.lot_ends_at, now, FINAL_BID_WINDOW_SECONDS, FINAL_BID_WINDOW_SECONDS);
             const recent = [...(room.recent_bids || []), { amount: acceptedAmount, team: me.team_name, at: now }].slice(-12);
             acceptedBidRow = {
                 room_id: room.id, player_key: room.current_lot_key, player_name: room.current_lot_name,
@@ -890,9 +887,6 @@ export const placeBid = createServerFn({ method: 'POST' })
                 current_high_bid: acceptedAmount,
                 current_high_bidder_id: me.id,
                 current_high_bidder_name: me.team_name,
-                lot_ends_at: endsAt,
-                last_bid_extended_at: endsAt > Number(room.lot_ends_at || 0) ? now : (room.last_bid_extended_at || 0),
-                timer_extension_count: Number(room.timer_extension_count || 0) + (endsAt > Number(room.lot_ends_at || 0) ? 1 : 0),
                 bid_count: (room.bid_count || 0) + 1,
                 recent_bids: recent,
                 last_bid_idempotency_key: data.idempotencyKey,
@@ -903,17 +897,23 @@ export const placeBid = createServerFn({ method: 'POST' })
         }
         if (!updated) return { ok: false, error: 'Another bid was accepted first. The latest bid cards have been refreshed; please select a new amount.' };
 
-        const prevPage = await db.entities.AuctionBid.filter(
-            { room_id: room.id, player_key: room.current_lot_key, status: 'winning' }, { limit: 10 },
-        );
-        for (const prevBid of (prevPage.items || prevPage)) {
-            if (prevBid.idempotency_key !== data.idempotencyKey) await db.entities.AuctionBid.update(prevBid.id, { status: 'outbid' });
-        }
-        await logEvent(db, room.id, 'bid_placed', `${me.team_name} bid ${acceptedAmount} for ${room.current_lot_name}`, me.team_name);
+        // Record the event without a second, non-atomic room update. Bid winner
+        // status transitions were committed with the bid in atomicPlaceBid.
+        const bidEvent = await db.entities.AuctionEvent.create({
+            room_id: room.id,
+            event_type: 'bid_placed',
+            message: `${me.team_name} bid ${acceptedAmount} for ${room.current_lot_name}`,
+            actor_name: me.team_name,
+            event_id: crypto.randomUUID(),
+            event_sequence: Number(updated.bid_count || 0),
+            auction_version: Number(updated.auction_version || 0),
+            server_timestamp: Date.now(),
+        });
         const broadcastRoom = await db.entities.AuctionRoom.get(room.id);
         await publishRoomUpdate(room.room_code, {
             type: 'bid', refresh: false, room: publicRoomState(broadcastRoom), serverNow: Date.now(),
             highestBidder: { id: me.id, display_name: me.display_name, team_name: me.team_name, avatar: me.avatar || '' },
+            event: bidEvent,
         }).catch(() => {});
         return { ok: true, acceptedAmount, adjusted: acceptedAmount !== data.amount, minimum: getNextMinimumBid(acceptedAmount, room.current_lot_base || 0, room.base_bid_increment || 5) };
     });

@@ -22,6 +22,7 @@ export function BidConsole({
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
     const [amount, setAmount] = useState(nextMin || basePrice || 0);
+    const [pendingAmounts, setPendingAmounts] = useState(() => new Set());
     const [localBusy, setLocalBusy] = useState(false);
 
     useEffect(() => {
@@ -38,17 +39,22 @@ export function BidConsole({
     const leading = me && room?.current_high_bidder_id === me.id;
     const isSpectator = me?.is_spectator || me?.participant_role === "spectator";
     const closed = !isLive || remaining <= 0;
-    const disabled = !me || isSpectator || squadFull || closed || busy || localBusy || nextMin > maxBid;
+    const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
     const holdsAllowed = Math.max(0, Number(room?.bidder_hold_count || 0));
     const holdsRemaining = Math.max(0, holdsAllowed - Number(me?.holds_used || 0));
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
-        if (disabled || leading) return;
-        setLocalBusy(true);
+        const bidAmount = Math.round(Number(value));
+        if (disabled || pendingAmounts.has(bidAmount)) return;
+        setPendingAmounts((current) => new Set(current).add(bidAmount));
         try {
-            await onBid(Math.round(Number(value)), newKey(), allIn, customBid);
+            await onBid(bidAmount, newKey(), allIn, customBid);
         } finally {
-            setLocalBusy(false);
+            setPendingAmounts((current) => {
+                const next = new Set(current);
+                next.delete(bidAmount);
+                return next;
+            });
         }
     };
 
@@ -79,7 +85,7 @@ export function BidConsole({
                         {holdsAllowed > 0 ? (
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
                                 <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
-                                <Button size="sm" variant="outline" disabled={disabled || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
+                                <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
                             </div>
                         ) : null}
                     </>
@@ -102,7 +108,7 @@ export function BidConsole({
             <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Three individual quick bid cards" aria-live="polite">
                 {quickBidCards.map(({ card, amount: value }) => {
                     const validNow = value >= nextMin && value <= maxBid;
-                    const cannotBid = isSpectator || disabled || leading || !validNow;
+                    const cannotBid = isSpectator || disabled || !validNow || pendingAmounts.has(value);
                     return (
                         <button
                             key={`${card}-${value}`}
@@ -113,7 +119,7 @@ export function BidConsole({
                             className="group min-w-0 rounded-xl border border-primary/40 bg-card px-2 py-4 text-center shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:border-primary hover:bg-primary/10 hover:shadow-md active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                             <span className="block text-xl font-black tabular-nums text-primary sm:text-2xl">{formatInr(value)}</span>
-                            <span className="mt-1 block text-[10px] font-bold tracking-[0.12em] text-foreground">{localBusy || busy ? "SUBMITTING…" : "BID NOW"}</span>
+                            <span className="mt-1 block text-[10px] font-bold tracking-[0.12em] text-foreground">{pendingAmounts.has(value) ? "SUBMITTING…" : "BID NOW"}</span>
                         </button>
                     );
                 })}
@@ -125,7 +131,7 @@ export function BidConsole({
             {!isSpectator && holdsAllowed > 0 ? (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
                     <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
-                    <Button size="sm" variant="outline" disabled={disabled || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
+                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
                 </div>
             ) : null}
 

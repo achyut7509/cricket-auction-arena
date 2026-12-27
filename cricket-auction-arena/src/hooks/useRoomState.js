@@ -38,15 +38,21 @@ export function useRoomState(code) {
                 channel.postMessage({ type: "room-updated" });
                 channel.close();
             }
-            setState((prev) => (prev && prev.room?.id === res.room?.id
-                ? {
-                    ...res,
-                    lot: res.lot ?? prev.lot,
-                    queue: res.queue ?? prev.queue,
-                    mySquad: res.mySquad ?? prev.mySquad,
-                    events: res.events ?? prev.events,
+            setState((prev) => {
+                if (prev?.room?.id === res.room?.id
+                    && Number(res.room?.auction_version || 0) < Number(prev.room?.auction_version || 0)) {
+                    return prev; // Ignore a late response that would roll the room backwards.
                 }
-                : res));
+                return prev && prev.room?.id === res.room?.id
+                    ? {
+                        ...res,
+                        lot: res.lot ?? prev.lot,
+                        queue: res.queue ?? prev.queue,
+                        mySquad: res.mySquad ?? prev.mySquad,
+                        events: res.events ?? prev.events,
+                    }
+                    : res;
+            });
             setError("");
         } catch (e) {
             setError(e.message || "Connection issue — retrying.");
@@ -96,7 +102,10 @@ export function useRoomState(code) {
                     setServerOffset(offsetRef.current);
                 }
                 if (message.room) {
-                    setState((previous) => previous ? ({
+                    setState((previous) => previous ? (
+                        Number(message.room.auction_version || 0) < Number(previous.room?.auction_version || 0)
+                            ? previous
+                            : {
                         ...previous,
                         room: { ...previous.room, ...message.room },
                         nextMinBid: getNextMinimumBid(
@@ -106,6 +115,9 @@ export function useRoomState(code) {
                         ),
                         highestBidder: Object.prototype.hasOwnProperty.call(message, "highestBidder")
                             ? message.highestBidder : previous.highestBidder,
+                        events: message.event
+                            ? [message.event, ...(previous.events || []).filter((event) => event.id !== message.event.id)].slice(0, 50)
+                            : previous.events,
                     }) : previous);
                 }
                 if (message.type === "lot_expired") {

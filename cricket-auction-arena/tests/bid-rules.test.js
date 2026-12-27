@@ -81,3 +81,29 @@ test("a bid in the final 15 seconds resets the deadline to exactly 15 seconds fr
     assert.equal(getLotEndAfterBid(61_000, 30_000, 15, 15), 61_000);
     assert.equal(getLotEndAfterBid(61_000, 61_000, 15, 15), 61_000);
 });
+
+
+test("continuous bidding accepts repeated teams whenever they are no longer constrained by turn order", () => {
+    const sequence = [
+        ["Team A", 5], ["Team B", 10], ["Team A", 15], ["Team D", 20],
+        ["Team B", 25], ["Team A", 30], ["Team C", 35], ["Team D", 40],
+    ];
+    let current = 0;
+    for (const [, amount] of sequence) {
+        assert.equal(isValidIncrementBid(amount, current, 5, 5), true);
+        current = amount;
+    }
+    assert.equal(current, 40);
+});
+
+test("timer extension is unchanged by bids above 15 seconds and resets on every accepted final-window bid", () => {
+    const originalDeadline = 60_000;
+    assert.equal(getLotEndAfterBid(originalDeadline, 12_000, 15, 15), originalDeadline); // 48s remain
+    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 15, 15), originalDeadline); // 30s remain
+    assert.equal(getLotEndAfterBid(originalDeadline, 40_000, 15, 15), originalDeadline); // 20s remain
+    assert.equal(getLotEndAfterBid(originalDeadline, 44_000, 15, 15), originalDeadline); // 16s remain
+    const firstExtension = getLotEndAfterBid(originalDeadline, 45_000, 15, 15);
+    assert.equal(firstExtension, 60_000);
+    assert.equal(getLotEndAfterBid(firstExtension, 50_000, 15, 15), 65_000);
+    assert.equal(getLotEndAfterBid(65_000, 60_000, 15, 15), 75_000);
+});
