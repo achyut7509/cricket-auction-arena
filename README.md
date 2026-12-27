@@ -88,7 +88,8 @@ Auction pools are built exclusively from Host-imported or Host-created player re
 
 ## Security notes
 
-- Passwords are PBKDF2-SHA-256 hashes with per-user salts and 100,000 iterations (the Cloudflare Workers Web Crypto limit).
+- New accounts are saved in D1 together with a login session, so registration signs the user in immediately. Passwords are PBKDF2-SHA-256 hashes with per-user salts and 100,000 iterations (the Cloudflare Workers Web Crypto limit).
+- The default Host account is provisioned on its first login if it does not already exist. Existing accounts are not overwritten.
 - Existing passwords hashed with 210,000 iterations cannot be verified by this Worker; those accounts must be reset or recreated after a safe data backup.
 - Sessions are stored as SHA-256 token hashes and expire after 30 days.
 - Admin-only write operations are checked on the server.

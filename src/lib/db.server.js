@@ -63,7 +63,40 @@ export async function getCurrentUser(request) {
 }
 export async function sha256(value) { const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 export async function createSession(userId) { const token=crypto.randomUUID()+crypto.randomUUID(); await db().prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await sha256(token),userId,Date.now()+30*24*60*60*1000).run(); return token; }
-export async function registerUser(email,password,displayName='') { const normalized=email.trim().toLowerCase(); if(!/^\S+@\S+\.\S+$/.test(normalized)) throw new Error('Enter a valid email address'); if(normalized===HOST_EMAIL) throw new Error('This email address is reserved'); if(password.length<10) throw new Error('Password must contain at least 10 characters'); const salt=crypto.randomUUID(); const hash=await passwordHash(password,salt); const id=crypto.randomUUID(); try { await db().prepare('INSERT INTO users(id,email,display_name,role,password_hash,salt,created_at) VALUES(?,?,?,?,?,?,?)').bind(id,normalized,displayName||normalized.split('@')[0],'user',hash,salt,Date.now()).run(); } catch { throw new Error('An account with this email already exists'); } return {id,email:normalized,full_name:displayName||normalized.split('@')[0],role:'user'}; }
+export async function registerUser(email,password,displayName='') {
+  const normalized=email.trim().toLowerCase();
+  if(!/^\S+@\S+\.\S+$/.test(normalized)) throw new Error('Enter a valid email address');
+  if(normalized===HOST_EMAIL) throw new Error('This email address is reserved');
+  if(password.length<10) throw new Error('Password must contain at least 10 characters');
+
+  const database=db();
+  if(await database.prepare('SELECT id FROM users WHERE email=?').bind(normalized).first()) {
+    throw new Error('This email is already registered. Sign in with that account instead.');
+  }
+
+  const salt=crypto.randomUUID();
+  const hash=await passwordHash(password,salt);
+  const id=crypto.randomUUID();
+  const token=crypto.randomUUID()+crypto.randomUUID();
+  const user={id,email:normalized,full_name:displayName||normalized.split('@')[0],role:'user'};
+
+  try {
+    await database.batch([
+      database.prepare('INSERT INTO users(id,email,display_name,role,password_hash,salt,created_at) VALUES(?,?,?,?,?,?,?)')
+        .bind(id,normalized,user.full_name,'user',hash,salt,Date.now()),
+      database.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)')
+        .bind(await sha256(token),id,Date.now()+30*24*60*60*1000),
+    ]);
+  } catch(error) {
+    const message=error instanceof Error ? error.message : String(error);
+    if(/UNIQUE constraint failed:\s*users\.email/i.test(message)) {
+      throw new Error('This email is already registered. Sign in with that account instead.');
+    }
+    throw error;
+  }
+
+  return {user,token};
+}
 export async function loginUser(identifier,password) {
   const normalized=identifier.trim().toLowerCase();
   let u;
