@@ -77,7 +77,7 @@ function RoomPage() {
         try {
             const res = await fn();
             if (res && res.ok === false) toast.error(res.error || "That did not work.");
-            else if (success) toast.success(success);
+            else if (success) toast.success(typeof success === "function" ? success(res) : success);
             await refresh();
             return res;
         } catch (e) {
@@ -125,7 +125,7 @@ function RoomPage() {
                     serverOffset={serverOffset}
                     busy={busy} code={code}
                     onNominate={(key) => run("nominate", () => nominate({ data: { roomCode: code, playerKey: key } }))}
-                    onBid={(amount, key, allIn = false, customBid = false) => run("bid", () => bid({ data: { roomCode: code, amount, idempotencyKey: key, allIn, customBid } }), `Bid ${amount} accepted`)}
+                    onBid={(amount, key, allIn = false, customBid = false) => run("bid", () => bid({ data: { roomCode: code, amount, idempotencyKey: key, allIn, customBid } }), (res) => res?.adjusted ? `Bid updated to ₹${res.acceptedAmount} because another bid landed first.` : `Bid ₹${res?.acceptedAmount ?? amount} accepted`)}
                     onSealedBid={(amount) => run("sealed", () => sealed({ data: { roomCode: code, amount } }), "Sealed bid locked in")}
                     onPause={() => run("pause", () => pause({ data: { roomCode: code } }), "Auction paused")}
                     onResume={() => run("resume", () => resume({ data: { roomCode: code } }), "Auction resumed")}

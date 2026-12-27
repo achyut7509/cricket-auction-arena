@@ -39,3 +39,13 @@ export function normalizeCustomBid(amount, currentBid, basePrice, configuredIncr
 export function isFinalRequiredSlot(minSquadSize, playersCount) {
     return Math.max(0, Number(minSquadSize || 0) - Number(playersCount || 0)) === 1;
 }
+
+/** Keep the original lot deadline unless a valid bid lands in the final window. */
+export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thresholdSeconds = 15) {
+    const end = Number(currentEndsAt) || 0;
+    const remaining = end - (Number(now) || 0);
+    const extension = Math.max(0, Number(extensionSeconds) || 0);
+    return remaining <= Math.max(0, Number(thresholdSeconds) || 0) * 1000 && extension > 0
+        ? end + extension * 1000
+        : end;
+}

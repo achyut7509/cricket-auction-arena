@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { getNextMinimumBid, isValidIncrementBid, isFinalRequiredSlot } from "@/lib/bid-rules";
+import { getNextMinimumBid, isValidIncrementBid, isFinalRequiredSlot, normalizeCustomBid, getLotEndAfterBid } from "@/lib/bid-rules";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
 const DEFAULTS = {
@@ -97,16 +97,15 @@ async function logEvent(db, roomId, event_type, message, actor_name = "") {
 }
 
 async function casRoom(db, room, patch) {
-    const expectedSeq = room.lot_seq || 0;
-    await db.entities.AuctionRoom.update(room.id, {
+    const expectedSeq = Number(room.lot_seq || 0);
+    const updated = await db.entities.AuctionRoom.compareAndSwap(room.id, 'lot_seq', expectedSeq, {
         ...patch,
         lot_seq: expectedSeq + 1,
         auction_version: Number(room.auction_version || 0) + 1,
     });
-    const check = await db.entities.AuctionRoom.get(room.id);
-    if ((check.lot_seq || 0) !== expectedSeq + 1) return null;
-    if (patch.settle_token && check.settle_token !== patch.settle_token) return null;
-    return check;
+    if (!updated) return null;
+    if (patch.settle_token && updated.settle_token !== patch.settle_token) return null;
+    return updated;
 }
 
 async function nextAvailableLot(db, room, excludeKey) {
@@ -774,7 +773,7 @@ export const skipOrUnsoldPlayer = createServerFn({ method: "POST" })
         return { ok: true };
     });
 
-export const placeBid = createServerFn({ method: "POST" })
+export const placeBid = createServerFn({ method: 'POST' })
     .middleware([requireUser])
     .validator(z.object({
         roomCode: z.string(),
@@ -786,86 +785,80 @@ export const placeBid = createServerFn({ method: "POST" })
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const user = context.user;
-        const room = await loadRoom(db, data.roomCode);
-        if (!room) return { ok: false, error: "Room not found." };
-        if (room.status !== "AUCTION_LIVE" || room.current_lot_status !== "live") {
-            return { ok: false, error: "Bidding is closed for this lot." };
-        }
+        let room = await loadRoom(db, data.roomCode);
+        if (!room) return { ok: false, error: 'Room not found.' };
         const me = await myParticipant(db, room, user.id);
-        if (!me) return { ok: false, error: "You are not bidding in this room." };
-        if (me.is_spectator || me.participant_role === "spectator") {
-            throw Object.assign(new Error("Spectators cannot place bids"), { status: 403, code: "SPECTATOR_BID_FORBIDDEN" });
+        if (!me) return { ok: false, error: 'You are not bidding in this room.' };
+        if (me.is_spectator || me.participant_role === 'spectator') {
+            throw Object.assign(new Error('Spectators cannot place bids'), { status: 403, code: 'SPECTATOR_BID_FORBIDDEN' });
         }
         if (me.bidder_held && Number(me.bidder_held_until || 0) > Date.now()) {
-            return { ok: false, error: "Your bidding is currently held.", held: true, heldUntil: me.bidder_held_until };
+            return { ok: false, error: 'Your bidding is currently held.', held: true, heldUntil: me.bidder_held_until };
         }
-        if ((me.players_count || 0) >= Number(room.max_squad_size || room.squad_size)) return { ok: false, error: "Your squad has reached its maximum size." };
-
-        const now = Date.now();
-        if (now >= (room.lot_ends_at || 0)) return { ok: false, error: "Time is up for this lot.", settle: true };
-        if (room.current_high_bidder_id === me.id) return { ok: false, error: "You already hold the highest bid." };
-
-        const maximumCalculation = await calculateMaximumBid(db, room, me);
-        if (maximumCalculation.insufficientPool) return { ok: false, error: "There are not enough eligible players left to complete the mandatory squad.", insufficientPool: true };
-        const cap = maximumCalculation.amount;
-        if (!Number.isSafeInteger(data.amount) || data.amount < 0) {
-            return { ok: false, error: "Bid amount must be a safe whole-number integer." };
-        }
-        if (data.amount > cap) return { ok: false, error: `You can bid at most ${cap} and still fill your squad.`, maximum: cap };
-
-        const baseIncrement = Math.max(1, Number(room.base_bid_increment || 5));
-        const currentBid = Number(room.current_high_bid || 0);
-        const basePrice = Number(room.current_lot_base || 0);
-        const minimum = getNextMinimumBid(currentBid, basePrice, baseIncrement);
-        if (data.amount < minimum) {
-            return { ok: false, error: `Your bid must be at least ${minimum}.`, minimum };
-        }
-        const finalRequiredSlot = isFinalRequiredSlot(room.min_squad_size || room.squad_size, me.players_count);
-        if (!data.allIn) {
-            if (!isValidIncrementBid(data.amount, currentBid, basePrice, baseIncrement)) {
-                return {
-                    ok: false,
-                    error: `Bid must increase in exact increments of ${baseIncrement}.`,
-                    minimum,
-                    increment: baseIncrement,
-                    options: [minimum, minimum + baseIncrement, minimum + (2 * baseIncrement)].filter((value) => value <= cap),
-                };
-            }
-            if (data.customBid && !room.custom_bidding_enabled) {
-                return { ok: false, error: "Custom bidding is disabled for this auction." };
-            }
-        } else {
-            if (!room.all_in_enabled) return { ok: false, error: "All-In bidding is disabled for this auction." };
-            if (!finalRequiredSlot) return { ok: false, error: "All-In is available only when you are buying the final player required to meet your minimum squad size." };
-            if (data.amount !== cap) return { ok: false, error: `All-In must equal your maximum affordable bid of ${cap}.`, maximum: cap };
-        }
+        if ((me.players_count || 0) >= Number(room.max_squad_size || room.squad_size)) return { ok: false, error: 'Your squad has reached its maximum size.' };
+        if (!Number.isSafeInteger(data.amount) || data.amount <= 0) return { ok: false, error: 'Bid amount must be a positive whole number.' };
         const dupe = await db.entities.AuctionBid.filter({ room_id: room.id, idempotency_key: data.idempotencyKey }, { limit: 1 });
         if ((dupe.items || dupe).length) return { ok: true, duplicate: true };
 
-        const remainingBeforeBid = (room.lot_ends_at || 0) - now;
-        const lateBidExtensionSeconds = Math.max(0, Number(room.countdown_extension_seconds ?? 15));
-        const endsAt = remainingBeforeBid <= 15000 && lateBidExtensionSeconds > 0
-            ? Math.max(Number(room.lot_ends_at || 0), now) + lateBidExtensionSeconds * 1000
-            : Math.max(Number(room.lot_ends_at || 0), now + (room.reset_timer_seconds || DEFAULTS.resetTimerSeconds) * 1000);
-        const recent = [...(room.recent_bids || []), { amount: data.amount, team: me.team_name, at: now }].slice(-12);
-        const updated = await casRoom(db, room, {
-            current_high_bid: data.amount,
-            current_high_bidder_id: me.id,
-            current_high_bidder_name: me.team_name,
-            lot_ends_at: endsAt,
-            bid_count: (room.bid_count || 0) + 1,
-            recent_bids: recent,
-        });
-        if (!updated) return { ok: false, error: "Another bid landed first — try again." };
+        let acceptedAmount = data.amount;
+        let updated = null;
+        let cap = 0;
+        // Retry up to three fresh room versions. This prevents two bidders clicking
+        // the same stale quick-bid card from producing a false increment error.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            if (room.status !== 'AUCTION_LIVE' || room.current_lot_status !== 'live') return { ok: false, error: 'Bidding is closed for this lot.' };
+            const now = Date.now();
+            if (now >= Number(room.lot_ends_at || 0)) return { ok: false, error: 'Time is up for this lot.', settle: true };
+            if (room.current_high_bidder_id === me.id) return { ok: false, error: 'You already hold the highest bid.' };
 
-        // Only the bid that was leading can lose its status, so one targeted update
-        // replaces a bulk write on every single bid.
+            const maximumCalculation = await calculateMaximumBid(db, room, me);
+            if (maximumCalculation.insufficientPool) return { ok: false, error: 'There are not enough eligible players left to complete the mandatory squad.', insufficientPool: true };
+            cap = maximumCalculation.amount;
+            const increment = Math.max(1, Number(room.base_bid_increment || 5));
+            const currentBid = Number(room.current_high_bid || 0);
+            const basePrice = Number(room.current_lot_base || 0);
+            const minimum = getNextMinimumBid(currentBid, basePrice, increment);
+            const finalRequiredSlot = isFinalRequiredSlot(room.min_squad_size || room.squad_size, me.players_count);
+
+            if (data.allIn) {
+                if (!room.all_in_enabled) return { ok: false, error: 'All-In bidding is disabled for this auction.' };
+                if (!finalRequiredSlot) return { ok: false, error: 'All-In is available only when you are buying the final player required to meet your minimum squad size.' };
+                acceptedAmount = cap;
+            } else {
+                if (data.customBid && !room.custom_bidding_enabled) return { ok: false, error: 'Custom bidding is disabled for this auction.' };
+                // Normalize stale/invalid input upward using the latest winning bid.
+                acceptedAmount = normalizeCustomBid(Math.max(acceptedAmount, minimum), currentBid, basePrice, increment);
+                if (!isValidIncrementBid(acceptedAmount, currentBid, basePrice, increment)) {
+                    return { ok: false, error: `Next valid bid is ${minimum}.`, minimum, correctedAmount: minimum, increment };
+                }
+            }
+            if (acceptedAmount > cap) return { ok: false, error: `Your next valid bid is ${acceptedAmount}, but your maximum affordable bid is ${cap}.`, maximum: cap, minimum };
+
+            const extensionSeconds = Math.max(0, Number(room.countdown_extension_seconds ?? 15));
+            // Early bids do not reset the clock. A bid in the final 15 seconds
+            // adds the configured extension to the existing deadline.
+            const endsAt = getLotEndAfterBid(room.lot_ends_at, now, extensionSeconds, 15);
+            const recent = [...(room.recent_bids || []), { amount: acceptedAmount, team: me.team_name, at: now }].slice(-12);
+            updated = await casRoom(db, room, {
+                current_high_bid: acceptedAmount,
+                current_high_bidder_id: me.id,
+                current_high_bidder_name: me.team_name,
+                lot_ends_at: endsAt,
+                bid_count: (room.bid_count || 0) + 1,
+                recent_bids: recent,
+            });
+            if (updated) break;
+            room = await loadRoom(db, data.roomCode);
+            if (!room) return { ok: false, error: 'Auction room is no longer available.' };
+        }
+        if (!updated) return { ok: false, error: 'Another bid is being processed. The latest bid options have been refreshed; please choose again.' };
+
         const prevPage = await db.entities.AuctionBid.filter(
-            { room_id: room.id, player_key: room.current_lot_key, status: "winning" },
+            { room_id: room.id, player_key: room.current_lot_key, status: 'winning' },
             { limit: 1 },
         );
         const prevBid = (prevPage.items || prevPage)[0];
-        if (prevBid) await db.entities.AuctionBid.update(prevBid.id, { status: "outbid" });
+        if (prevBid) await db.entities.AuctionBid.update(prevBid.id, { status: 'outbid' });
         await db.entities.AuctionBid.create({
             room_id: room.id,
             player_key: room.current_lot_key,
@@ -874,14 +867,14 @@ export const placeBid = createServerFn({ method: "POST" })
             bidder_user_id: user.id,
             bidder_name: me.display_name,
             team_name: me.team_name,
-            bid_amount: data.amount,
-            bid_sequence: (updated.lot_seq || 0),
+            bid_amount: acceptedAmount,
+            bid_sequence: updated.lot_seq || 0,
             sealed: false,
             idempotency_key: data.idempotencyKey,
-            status: "winning",
+            status: 'winning',
         });
-        await logEvent(db, room.id, "bid_placed", `${me.team_name} bid ${data.amount} for ${room.current_lot_name}`, me.team_name);
-        return { ok: true, minimum: getNextMinimumBid(data.amount, room.current_lot_base || 0, room.base_bid_increment || 5) };
+        await logEvent(db, room.id, 'bid_placed', `${me.team_name} bid ${acceptedAmount} for ${room.current_lot_name}`, me.team_name);
+        return { ok: true, acceptedAmount, adjusted: acceptedAmount !== data.amount, minimum: getNextMinimumBid(acceptedAmount, room.current_lot_base || 0, room.base_bid_increment || 5) };
     });
 
 export const submitSealedBid = createServerFn({ method: "POST" })
@@ -1589,9 +1582,9 @@ export const deleteAuction = createServerFn({ method: "POST" })
             return { ok: false, error: "This auction has already been deleted.", status: 409 };
         }
 
-        const creatorId = room.created_by || room.host_user_id;
+        const creatorIds = [room.created_by, room.host_user_id].filter(Boolean).map(String);
         const isHost = ["host", "admin"].includes(context.user.role);
-        const isCreator = context.user.id === creatorId;
+        const isCreator = creatorIds.includes(String(context.user.id));
         if (!isCreator && !isHost) {
             throw Object.assign(new Error("Forbidden"), { status: 403, code: "FORBIDDEN" });
         }
@@ -1693,6 +1686,36 @@ export const getOperationalMetrics = createServerFn({ method: "POST" })
             errorRatePercent: null,
             reconnectionRatePerMinute: null,
             limitations: "CPU, memory, WebSocket client counts and queue depth require a production observability adapter.",
+        };
+    });
+
+export const listAllAuctionsForHost = createServerFn({ method: "POST" })
+    .middleware([requireUser])
+    .handler(async ({ context }) => {
+        if (!["host", "admin"].includes(context.user.role)) {
+            throw Object.assign(new Error("Host access required"), { status: 403, code: "FORBIDDEN" });
+        }
+        const db = context.getDB().asServiceRole;
+        // Read the complete room collection, independent of visibility or status.
+        const page = await db.entities.AuctionRoom.list({ sort: "-created_date", limit: 10000 });
+        const rooms = (page.items || page)
+            .filter((room) => room.deletion_status !== "deleted" && room.status !== "DELETED")
+            .map((room) => ({
+                ...room,
+                visibility: room.visibility === "private" ? "private" : "public",
+                creator_id: room.created_by || room.host_user_id || "",
+                canDelete: true,
+            }));
+        return {
+            ok: true,
+            rooms,
+            counts: {
+                total: rooms.length,
+                public: rooms.filter((room) => room.visibility === "public").length,
+                private: rooms.filter((room) => room.visibility === "private").length,
+                active: rooms.filter((room) => ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status)).length,
+                completed: rooms.filter((room) => ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status)).length,
+            },
         };
     });
 

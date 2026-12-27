@@ -3,8 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Trash2 } from "lucide-react";
-import { localClient } from "@/api/localClient";
-import { deleteAuction, getAuctionDeletionHistory } from "@/lib/server-fns";
+import { deleteAuction, getAuctionDeletionHistory, listAllAuctionsForHost } from "@/lib/server-fns";
 import { PageHeader, SectionCard } from "@/components/common/Kit";
 import { StatusPill } from "@/components/common/Badges";
 import { Button } from "@/components/ui/button";
@@ -19,15 +18,21 @@ export const Route = createFileRoute("/_authed/admin/rooms")({
 function AdminRooms() {
     const remove = useServerFn(deleteAuction);
     const loadHistory = useServerFn(getAuctionDeletionHistory);
+    const loadAuctions = useServerFn(listAllAuctionsForHost);
     const [rooms, setRooms] = useState(null);
     const [history, setHistory] = useState([]);
     const [search, setSearch] = useState("");
     const [statusFilter, setStatusFilter] = useState("ALL");
+    const [visibilityFilter, setVisibilityFilter] = useState("ALL");
+    const [counts, setCounts] = useState({ total: 0, public: 0, private: 0, active: 0, completed: 0 });
 
     const refresh = () =>
-        localClient.entities.AuctionRoom.list({ sort: "-created_date", limit: 100 })
-            .then((page) => setRooms((page.items || page).filter((room) => room.deletion_status !== "deleted" && room.status !== "DELETED")))
-            .catch(() => setRooms([]));
+        loadAuctions()
+            .then((res) => {
+                setRooms(res.rooms || []);
+                setCounts(res.counts || { total: 0, public: 0, private: 0, active: 0, completed: 0 });
+            })
+            .catch((error) => { toast.error(error.message || "Could not load auctions."); setRooms([]); });
 
     useEffect(() => { refresh(); }, []);
     useEffect(() => {
@@ -53,16 +58,30 @@ function AdminRooms() {
         const q = search.trim().toLowerCase();
         return (rooms || []).filter((room) =>
             (statusFilter === "ALL" || room.status === statusFilter)
-            && (!q || [room.name, room.created_by_display_name, room.created_by_username, room.host_name]
+            && (visibilityFilter === "ALL" || room.visibility === visibilityFilter)
+            && (!q || [room.name, room.created_by_display_name, room.created_by_username, room.host_name, room.room_code]
                 .some((value) => String(value || "").toLowerCase().includes(q))),
         );
-    }, [rooms, search, statusFilter]);
+    }, [rooms, search, statusFilter, visibilityFilter]);
 
     return (
         <div>
             <PageHeader eyebrow="Host-only" title="Auction Administration" description="View, search, filter and manage every auction." />
+            <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                {[["All auctions", counts.total], ["Public", counts.public], ["Private", counts.private], ["Active", counts.active], ["Completed", counts.completed]].map(([label, value]) => (
+                    <div key={label} className="rounded-lg border border-border/70 bg-card/50 px-3 py-2">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</p>
+                        <p className="num text-lg font-semibold">{value}</p>
+                    </div>
+                ))}
+            </div>
             <div className="mb-3 flex flex-wrap gap-2">
-                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search auction or creator" className="max-w-xs" />
+                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search auction, creator or code" className="max-w-xs" />
+                <select value={visibilityFilter} onChange={(e) => setVisibilityFilter(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-[12.5px]">
+                    <option value="ALL">Public + private</option>
+                    <option value="public">Public only</option>
+                    <option value="private">Private only</option>
+                </select>
                 <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-[12.5px]">
                     <option value="ALL">All statuses</option>
                     <option value="WAITING">Waiting</option>
@@ -87,9 +106,10 @@ function AdminRooms() {
                                     <div className="flex items-center gap-2">
                                         <Link to="/room/$code" params={{ code: r.room_code }} className="truncate text-[13px] font-medium hover:text-primary">{r.name}</Link>
                                         <StatusPill status={r.status} />
+                                        <span className="rounded-full border border-border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">{r.visibility || "public"}</span>
                                     </div>
                                     <p className="mt-0.5 text-[11px] text-muted-foreground">
-                                        Created by {r.created_by_display_name || r.host_name || "Unknown"} · {r.description || "Host-managed player pool"} · code {r.room_code} · {r.participant_count || 0}/{r.max_bidders} teams · {r.auction_type || "open"}
+                                        Created by {r.created_by_display_name || r.host_name || "Unknown"} · {r.description || "Host-managed player pool"} · code {r.room_code} · {r.participant_count || 0}/{r.max_bidders} teams · {r.auction_type || "open"} · {r.created_date ? new Date(r.created_date).toLocaleString() : ""}
                                     </p>
                                 </div>
                                 <Button size="sm" variant="outline" className="gap-1 text-destructive" onClick={() => onDelete(r)}>

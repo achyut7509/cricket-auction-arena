@@ -21,10 +21,8 @@ export function BidConsole({
     const increment = Math.max(1, Number(room?.base_bid_increment || 5));
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
-    const reference = currentBid > 0 ? currentBid : basePrice;
     const [amount, setAmount] = useState(nextMin || basePrice || 0);
     const [customAmount, setCustomAmount] = useState(nextMin || basePrice || 0);
-    const [customOpen, setCustomOpen] = useState(false);
     const [localBusy, setLocalBusy] = useState(false);
     const [customHint, setCustomHint] = useState("");
 
@@ -106,31 +104,29 @@ export function BidConsole({
             </div>
 
             {!isSpectator ? (
-                <div className="mt-2 flex gap-2">
-                    <Input type="number" value={amount} min={nextMin} max={maxBid} step={increment} onChange={(e) => setAmount(e.target.value)} className="h-11 font-mono text-base" />
-                    <Button className="h-11 px-5" disabled={disabled || leading || !Number.isSafeInteger(Number(amount)) || Number(amount) < nextMin || Number(amount) > maxBid || !isValidIncrementBid(amount, currentBid, basePrice, increment)} onClick={() => submitAmount(amount)}>
-                        {localBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : leading ? "Leading" : "Place bid"}
-                    </Button>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                    {quickOptions.map((value, index) => (
+                        <button key={value} type="button" disabled={disabled || leading} onClick={() => submitAmount(value)} className="group min-h-[76px] rounded-xl border border-primary/30 bg-gradient-to-b from-primary/10 to-primary/[0.03] px-2 py-3 text-center shadow-sm transition hover:border-primary hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-40">
+                            <span className="block text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{index === 0 ? (currentBid > 0 ? 'Next bid' : 'Base bid') : `Option ${index + 1}`}</span>
+                            <span className="mt-1 block text-lg font-extrabold tabular-nums text-primary">{formatInr(value)}</span>
+                            <span className="mt-0.5 block text-[9px] text-muted-foreground">Tap to bid</span>
+                        </button>
+                    ))}
+                    {Array.from({ length: Math.max(0, 3 - quickOptions.length) }).map((_, index) => (
+                        <div key={`empty-${index}`} className="min-h-[76px] rounded-xl border border-dashed border-border/70 bg-secondary/20 px-2 py-3 text-center text-[10px] text-muted-foreground">Above your affordable limit</div>
+                    ))}
                 </div>
             ) : <p className="mt-2 text-[11.5px] text-muted-foreground">Spectator view — bidding controls are disabled.</p>}
 
-            <div className="mt-2 flex flex-wrap gap-1.5">
-                <p className="w-full text-[10px] uppercase tracking-wider text-muted-foreground">Quick bids · increment {formatInr(increment)}</p>
-                {quickOptions.map((value) => (
-                    <button key={value} type="button" disabled={disabled || leading} onClick={() => submitAmount(value)} className="rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-[12px] font-semibold num text-primary disabled:cursor-not-allowed disabled:opacity-40">
-                        {formatInr(value)}
-                    </button>
-                ))}
-                {!quickOptions.length ? <span className="text-[11px] text-muted-foreground">No valid bid option within your remaining purse.</span> : null}
-                {!isSpectator && room.custom_bidding_enabled ? (
-                    <button type="button" disabled={disabled || leading} onClick={() => setCustomOpen((open) => !open)} className="rounded-md border border-border/70 bg-secondary/50 px-3 py-2 text-[11.5px] font-medium text-foreground">CUSTOM BID</button>
-                ) : null}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Increment {formatInr(increment)} · options update after every accepted bid</p>
                 {!isSpectator && allInAllowedNow ? (
-                    <button type="button" disabled={disabled || leading} onClick={() => submitAmount(maxBid, true)} className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11.5px] font-semibold text-destructive">ALL-IN — {formatInr(maxBid)}</button>
+                    <button type="button" disabled={disabled || leading} onClick={() => submitAmount(maxBid, true)} className="ml-auto rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11.5px] font-semibold text-destructive">ALL-IN — {formatInr(maxBid)}</button>
                 ) : null}
             </div>
+            {!quickOptions.length ? <p className="mt-2 text-[11px] text-muted-foreground">No valid bid option within your remaining purse.</p> : null}
 
-            {!isSpectator && customOpen ? (
+            {!isSpectator && room.custom_bidding_enabled ? (
                 <div className="mt-3 rounded-lg border border-border/70 bg-card p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                         <span>Minimum: <strong className="text-foreground">{formatInr(nextMin)}</strong></span>

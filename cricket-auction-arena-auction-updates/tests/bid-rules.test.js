@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getNextMinimumBid, getSuggestedBids, isValidIncrementBid, normalizeCustomBid, isFinalRequiredSlot } from "../src/lib/bid-rules.js";
+import { getNextMinimumBid, getSuggestedBids, isValidIncrementBid, normalizeCustomBid, isFinalRequiredSlot, getLotEndAfterBid } from "../src/lib/bid-rules.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -40,4 +40,16 @@ test("All-In is available only on the final mandatory squad slot", () => {
     assert.equal(isFinalRequiredSlot(11, 10), true);
     assert.equal(isFinalRequiredSlot(11, 9), false);
     assert.equal(isFinalRequiredSlot(11, 11), false);
+});
+
+test("early bids do not reset a 60-second timer", () => {
+    const end = 60_000;
+    assert.equal(getLotEndAfterBid(end, 10_000, 15, 15), end);
+    assert.equal(getLotEndAfterBid(end, 44_000, 15, 15), end);
+});
+
+test("a bid in the final 15 seconds adds 15 seconds to the existing deadline", () => {
+    const end = 60_000;
+    assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), 75_000);
+    assert.equal(getLotEndAfterBid(75_000, 65_000, 15, 15), 90_000);
 });

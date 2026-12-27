@@ -63,9 +63,18 @@ export function useRoomState(code) {
     }, [code, refresh]);
 
     useEffect(() => {
-        const id = setInterval(refresh, 5000);
+        const room = state?.room;
+        const participant = state?.me;
+        const isActiveBidder = room?.status === "AUCTION_LIVE"
+            && participant
+            && !participant.is_spectator
+            && participant.participant_role !== "spectator";
+        // Bidders receive near-live bid-card updates; spectators retain the
+        // lighter five-second refresh to avoid multiplying D1 reads at scale.
+        const intervalMs = isActiveBidder ? 1000 : 5000;
+        const id = setInterval(refresh, intervalMs);
         return () => clearInterval(id);
-    }, [refresh]);
+    }, [refresh, state?.room?.status, state?.me?.is_spectator, state?.me?.participant_role]);
 
     useEffect(() => {
         const room = state?.room;

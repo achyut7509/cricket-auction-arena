@@ -130,6 +130,20 @@ export function entityStore() {
       async list(options={}) { return (await this.filter({},options)).items; },
       async count(query={}) { await ensureEntityTable(D, table); const w=whereSql(query); const row=await D.prepare(`SELECT COUNT(*) AS n FROM ${table} ${w.sql?`WHERE ${w.sql}`:''}`).bind(...w.values).first(); return row?.n||0; },
       async update(id, patch) { await ensureEntityTable(D, table); const old=await this.get(id); if(!old) throw new Error(`${name} record not found`); const merged={...old,...patch}; delete merged.id; delete merged.created_date; const now=new Date().toISOString(); await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=?`).bind(json(merged),now,String(id)).run(); return {id,...merged,created_date:old.created_date,updated_date:now}; },
+      // Atomic compare-and-swap: the version check happens inside the D1 UPDATE.
+      async compareAndSwap(id, field, expectedValue, patch) {
+        await ensureEntityTable(D, table);
+        if (!/^[a-zA-Z_][\w]*$/.test(field)) throw new Error('Invalid compare-and-swap field');
+        const old = await this.get(id);
+        if (!old) return null;
+        const merged = { ...old, ...patch };
+        delete merged.id; delete merged.created_date;
+        const now = new Date().toISOString();
+        const result = await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=? AND COALESCE(CAST(json_extract(data, '$.${field}') AS INTEGER),0)=?`)
+          .bind(json(merged), now, String(id), Number(expectedValue) || 0).run();
+        if (Number(result?.meta?.changes || 0) !== 1) return null;
+        return { id, ...merged, created_date: old.created_date, updated_date: now };
+      },
       async delete(id) { await ensureEntityTable(D, table); await D.prepare(`DELETE FROM ${table} WHERE id=?`).bind(String(id)).run(); return {id}; },
       async deleteMany(query={}) { await ensureEntityTable(D, table); const w=whereSql(query); await D.prepare(`DELETE FROM ${table} ${w.sql?`WHERE ${w.sql}`:''}`).bind(...w.values).run(); return {success:true}; },
       async bulkCreate(rows=[]) { await ensureEntityTable(D, table); const out=[]; const now=new Date().toISOString(); for(let i=0;i<rows.length;i+=80){const chunk=rows.slice(i,i+80); const statements=chunk.map(row=>{const id=row.id||crypto.randomUUID();const payload={...row};delete payload.id;out.push({id,...payload,created_date:now,updated_date:now});return D.prepare(`INSERT INTO ${table}(id,data,created_date,updated_date) VALUES(?,?,?,?)`).bind(id,json(payload),now,now);});if(statements.length)await D.batch(statements);} return out; },

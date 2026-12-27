@@ -90,7 +90,7 @@ function RoomsPage() {
                             key={room.id}
                             room={room}
                             tab={tab}
-                            canDelete={["host", "admin"].includes(user?.role) || (room.created_by || room.host_user_id) === user?.id}
+                            canDelete={["host", "admin"].includes(user?.role) || [room.created_by, room.host_user_id].filter(Boolean).map(String).includes(String(user?.id))}
                             onDelete={async () => {
                                 const active = ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status);
                                 const warning = active && ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status)
