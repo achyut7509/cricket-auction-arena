@@ -108,19 +108,24 @@ export function BidConsole({
                 <p className="mt-1 text-[10.5px] font-medium text-primary">15-second late-bid timer resets applied: {room.timer_extension_count}</p>
             ) : null}
 
-            {!isSpectator ? (
-                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="Quick bidding cards">
+            <div className="mt-3 rounded-xl border border-primary/30 bg-primary/[0.035] p-3" aria-label="Three dynamic quick bidding cards" aria-live="polite">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-foreground">Quick bid cards</p>
+                    <p className="text-[10px] text-muted-foreground">Reference {formatInr(currentBid > 0 ? currentBid : basePrice)} · Step {formatInr(increment)}</p>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {quickBidCards.map(({ card, amounts }) => (
-                        <section key={card} className="min-w-0 rounded-xl border border-primary/25 bg-gradient-to-b from-primary/[0.08] to-card p-2.5 shadow-sm">
-                            <p className="mb-2 text-center text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Card {card}</p>
+                        <section key={card} className="min-w-0 rounded-xl border border-primary/30 bg-card p-2.5 shadow-sm">
+                            <p className="mb-2 text-center text-[10px] font-extrabold uppercase tracking-[0.14em] text-primary">Card {card}</p>
                             <div className="grid grid-cols-3 gap-1.5">
                                 {amounts.map((value, index) => {
                                     const validNow = value >= nextMin && value <= maxBid;
+                                    const cannotBid = isSpectator || disabled || leading || !validNow;
                                     return (
-                                        <button key={`${card}-${index}-${value}`} type="button" disabled={disabled || leading || !validNow} onClick={() => submitAmount(value, false, false)} title={!validNow ? (value < nextMin ? `Next valid bid is ${formatInr(nextMin)}` : `Maximum affordable bid is ${formatInr(maxBid)}`) : `Place exact bid ${formatInr(value)}`} className="min-w-0 rounded-lg border border-primary/25 bg-background px-1 py-3 text-center transition hover:border-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-35">
-                                            <span className="block text-[8px] font-semibold uppercase tracking-wide text-muted-foreground">{index === 0 ? "Option 1" : `Option ${index + 1}`}</span>
+                                        <button key={`${card}-${index}-${value}`} type="button" disabled={cannotBid} onClick={() => submitAmount(value, false, false)} title={isSpectator ? "Spectators can view bids but cannot bid" : !validNow ? (value < nextMin ? `Next valid bid is ${formatInr(nextMin)}` : `Maximum affordable bid is ${formatInr(maxBid)}`) : `Place exact bid ${formatInr(value)}`} className="min-w-0 rounded-lg border border-primary/25 bg-background px-1 py-3 text-center transition hover:border-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-45">
+                                            <span className="block text-[8px] font-semibold uppercase tracking-wide text-muted-foreground">Option {index + 1}</span>
                                             <span className="mt-1 block truncate text-sm font-extrabold tabular-nums text-primary sm:text-base">{formatInr(value)}</span>
-                                            <span className="mt-0.5 block text-[8px] text-muted-foreground">{validNow ? "Bid exact" : value < nextMin ? "Already passed" : "Over limit"}</span>
+                                            <span className="mt-0.5 block text-[8px] text-muted-foreground">{isSpectator ? "View only" : validNow ? "Bid exact" : value < nextMin ? "Previous bid" : "Over limit"}</span>
                                         </button>
                                     );
                                 })}
@@ -128,7 +133,8 @@ export function BidConsole({
                         </section>
                     ))}
                 </div>
-            ) : <p className="mt-2 text-[11.5px] text-muted-foreground">Spectator view — bidding controls are disabled.</p>}
+                {isSpectator ? <p className="mt-2 text-[10.5px] text-muted-foreground">Spectator view — these amounts update with every accepted bid.</p> : null}
+            </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-2">
                 <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Increment {formatInr(increment)} · options update after every accepted bid</p>

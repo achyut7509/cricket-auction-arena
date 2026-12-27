@@ -76,9 +76,10 @@ test("each open-bid lot starts with a server deadline exactly 60 seconds ahead",
     assert.equal(getInitialOpenBidDeadline(1_000), 61_000);
 });
 
-test("bids at 50 and 20 seconds remaining do not reset a 60-second timer", () => {
+test("bids at 50, 48 and 20 seconds remaining do not reset a 60-second timer", () => {
     const end = 60_000;
     assert.equal(getLotEndAfterBid(end, 10_000, 15, 15), end);
+    assert.equal(getLotEndAfterBid(end, 12_000, 15, 15), end);
     assert.equal(getLotEndAfterBid(end, 40_000, 15, 15), end);
 });
 
@@ -88,4 +89,5 @@ test("a bid in the final 15 seconds resets the deadline to exactly 15 seconds fr
     assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 61_000);
     assert.equal(getLotEndAfterBid(61_000, 51_000, 15, 15), 66_000);
     assert.equal(getLotEndAfterBid(61_000, 30_000, 15, 15), 61_000);
+    assert.equal(getLotEndAfterBid(61_000, 61_000, 15, 15), 61_000);
 });
