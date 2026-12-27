@@ -24,12 +24,13 @@ function CreateAuctionPage() {
     const [form, setForm] = useState({
         name: "", description: "", teamName: "",
         auctionType: "open", visibility: "private",
-        purseLimit: 1000, squadSize: 11, reservePlayers: 30, maxBidders: 10,
-        bidTimerSeconds: 20, resetTimerSeconds: 10, sealedDurationSeconds: 30,
+        purseLimit: 1000, squadSize: 11, minSquadSize: 11, maxSquadSize: 11, reservePlayers: 30, maxBidders: 10,
+        bidTimerSeconds: 60, resetTimerSeconds: 10, sealedDurationSeconds: 30,
         minPlayerPrice: 20, autoNominate: true,
         playerSelection: "all", selectedPlayerIds: [],
-        baseBidIncrement: 5, allowedBidMultipliers: [1, 2, 3, 5, 10], allInEnabled: true, countdownExtensionSeconds: 5,
-        customBiddingEnabled: true, flexibleCustomBidding: true, minimumCustomBidIncrement: 1,
+        baseBidIncrement: 5, allowedBidMultipliers: [1, 2, 3], allInEnabled: true, countdownExtensionSeconds: 15,
+        customBiddingEnabled: true, flexibleCustomBidding: true, minimumCustomBidIncrement: 5,
+        bidderHoldCount: 1, bidderHoldSeconds: 15,
     });
     const [players, setPlayers] = useState([]);
     const [available, setAvailable] = useState(null);
@@ -39,8 +40,8 @@ function CreateAuctionPage() {
 
     const set = (patch) => setForm((f) => ({ ...f, ...patch }));
     const required = useMemo(
-        () => form.maxBidders * form.squadSize + form.reservePlayers,
-        [form.maxBidders, form.squadSize, form.reservePlayers],
+        () => form.maxBidders * Number(form.maxSquadSize || 0) + Number(form.reservePlayers || 0),
+        [form.maxBidders, form.maxSquadSize, form.reservePlayers],
     );
 
     useEffect(() => {
@@ -70,6 +71,10 @@ function CreateAuctionPage() {
 
     const submit = async () => {
         setError("");
+        if (Number(form.minSquadSize) > Number(form.maxSquadSize)) {
+            setError("Minimum squad size cannot exceed maximum squad size.");
+            return;
+        }
         if (!form.name.trim() || !form.teamName.trim()) {
             setError("Give the auction and your team a name.");
             return;
@@ -83,7 +88,9 @@ function CreateAuctionPage() {
                     description: form.description.trim(),
                     teamName: form.teamName.trim(),
                     purseLimit: Number(form.purseLimit),
-                    squadSize: Number(form.squadSize),
+                    squadSize: Number(form.maxSquadSize),
+                    minSquadSize: Number(form.minSquadSize),
+                    maxSquadSize: Number(form.maxSquadSize),
                     reservePlayers: Number(form.reservePlayers),
                     maxBidders: Number(form.maxBidders),
                     bidTimerSeconds: Number(form.bidTimerSeconds),
@@ -96,7 +103,9 @@ function CreateAuctionPage() {
                     countdownExtensionSeconds: Number(form.countdownExtensionSeconds),
                     customBiddingEnabled: form.customBiddingEnabled,
                     flexibleCustomBidding: form.flexibleCustomBidding,
-                    minimumCustomBidIncrement: Number(form.minimumCustomBidIncrement),
+                    minimumCustomBidIncrement: Number(form.baseBidIncrement),
+                    bidderHoldCount: Number(form.bidderHoldCount),
+                    bidderHoldSeconds: Number(form.bidderHoldSeconds),
                 },
             });
             if (!res.ok) { setError(res.error || "Could not create the room."); return; }
@@ -197,19 +206,26 @@ function CreateAuctionPage() {
                     <SectionCard title="Purse and squad">
                         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                             <Field label="Purse per team"><Input type="number" value={form.purseLimit} onChange={(e) => set({ purseLimit: e.target.value })} /></Field>
-                            <Field label="Squad size"><Input type="number" value={form.squadSize} onChange={(e) => set({ squadSize: e.target.value })} /></Field>
+                            <Field label="Minimum required squad"><Input type="number" min={5} max={15} value={form.minSquadSize} onChange={(e) => set({ minSquadSize: e.target.value, squadSize: e.target.value })} /></Field>
+                            <Field label="Maximum squad size"><Input type="number" min={5} max={15} value={form.maxSquadSize} onChange={(e) => set({ maxSquadSize: e.target.value })} /></Field>
                             <Field label="Max bidders"><Input type="number" min={2} max={10} value={form.maxBidders} onChange={(e) => set({ maxBidders: e.target.value })} /></Field>
                             <Field label="Reserve players"><Input type="number" value={form.reservePlayers} onChange={(e) => set({ reservePlayers: e.target.value })} /></Field>
                             <Field label="Minimum player price"><Input type="number" value={form.minPlayerPrice} onChange={(e) => set({ minPlayerPrice: e.target.value })} /></Field>
-                            <Field label="Bid timer (seconds)"><Input type="number" value={form.bidTimerSeconds} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /></Field>
-                            <Field label="Reset after bid (seconds)"><Input type="number" value={form.resetTimerSeconds} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /></Field>
+                            <Field label={form.auctionType === "open" ? "Initial open-bid timer (60 seconds)" : "Sealed timer (seconds)"}><Input type="number" value={form.bidTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /></Field>
+                            <Field label="Reset after bid (legacy setting)"><Input type="number" value={form.resetTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /></Field>
                             <Field label="Sealed window (seconds)"><Input type="number" value={form.sealedDurationSeconds} onChange={(e) => set({ sealedDurationSeconds: e.target.value })} /></Field>
                             <Field label="Base bid increment"><Input type="number" min={1} value={form.baseBidIncrement} onChange={(e) => set({ baseBidIncrement: e.target.value })} /></Field>
-                            <Field label="Bid multipliers">
-                                <Input value={form.allowedBidMultipliers.join(",")} onChange={(e) => set({ allowedBidMultipliers: e.target.value.split(",").map((v) => Number(v)).filter((v) => v > 0) })} placeholder="1,2,3,5,10" />
+                            <Field label={form.auctionType === "open" ? "Final-window reset (15 seconds)" : "Final-window reset (seconds)"}>
+                                <Input type="number" min={0} max={120} value={form.countdownExtensionSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ countdownExtensionSeconds: e.target.value })} />
+                                <p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, a valid bid at 15 seconds or less resets the timer to exactly 15 seconds.</p>
                             </Field>
-                            <Field label="Countdown extension (seconds)"><Input type="number" min={0} max={60} value={form.countdownExtensionSeconds} onChange={(e) => set({ countdownExtensionSeconds: e.target.value })} /></Field>
-                            <Field label="Minimum custom bid increment"><Input type="number" min={1} value={form.minimumCustomBidIncrement} onChange={(e) => set({ minimumCustomBidIncrement: e.target.value })} /></Field>
+                            <Field label="Bidder holds per team">
+                                <Input type="number" min={0} max={10} value={form.bidderHoldCount} onChange={(e) => set({ bidderHoldCount: e.target.value })} />
+                                <p className="mt-1 text-[10.5px] text-muted-foreground">Set 0 to disable bidder holds.</p>
+                            </Field>
+                            <Field label="Seconds per bidder hold">
+                                <Input type="number" min={5} max={180} value={form.bidderHoldSeconds} onChange={(e) => set({ bidderHoldSeconds: e.target.value })} />
+                            </Field>
                             <div className="flex items-end">
                                 <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted-foreground">
                                     <input type="checkbox" checked={form.autoNominate} onChange={(e) => set({ autoNominate: e.target.checked })} className="h-4 w-4 accent-[hsl(var(--primary))]" />
@@ -225,13 +241,7 @@ function CreateAuctionPage() {
                             <div className="flex items-end">
                                 <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted-foreground">
                                     <input type="checkbox" checked={form.customBiddingEnabled} onChange={(e) => set({ customBiddingEnabled: e.target.checked })} className="h-4 w-4 accent-[hsl(var(--primary))]" />
-                                    Enable custom bidding
-                                </label>
-                            </div>
-                            <div className="flex items-end">
-                                <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted-foreground">
-                                    <input type="checkbox" checked={form.flexibleCustomBidding} onChange={(e) => set({ flexibleCustomBidding: e.target.checked })} className="h-4 w-4 accent-[hsl(var(--primary))]" />
-                                    Allow flexible custom amounts
+                                    Enable custom bidding (must follow increment)
                                 </label>
                             </div>
                         </div>
@@ -246,7 +256,7 @@ function CreateAuctionPage() {
                                 <span className="num font-semibold">{required}</span>
                             </div>
                             <p className="rounded-lg border border-border/60 bg-secondary/40 px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
-                                {form.maxBidders} bidders × {form.squadSize} players = {form.maxBidders * form.squadSize}
+                                {form.maxBidders} bidders × {form.maxSquadSize} max players = {form.maxBidders * form.maxSquadSize}
                                 {form.reservePlayers > 0 ? ` + ${form.reservePlayers} reserve` : ""}
                             </p>
                             <div className="flex items-center justify-between">

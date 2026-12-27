@@ -48,7 +48,19 @@ export function PlayerLotCard({ player, compact = false, children }) {
             </div>
 
             <div className="border-y border-border/60 bg-background/30 px-4 py-2">
-                <p className="text-[10px] uppercase tracking-[0.16em] text-primary/90">{recordLabel(player)}</p>
+                <p className="text-[10px] uppercase tracking-[0.16em] text-primary/90">{recordLabel(player)} · {player.tournament || player.tournament_name || "Career snapshot"}</p>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2 bg-background/20 p-3">
+                {(String(player.playing_role || "").toLowerCase().includes("bowl")
+                    ? [["WICKETS", player.wickets], ["ECONOMY", fmt(player.economy_rate, 2)], ["BOWL AVG", fmt(player.bowling_average, 1)], ["MATCHES", player.matches]]
+                    : String(player.playing_role || "").toLowerCase().includes("keep")
+                        ? [["RUNS", player.runs], ["AVG", fmt(player.batting_average, 1)], ["DISMISSALS", (Number(player.catches || 0) + Number(player.stumpings || 0))], ["MATCHES", player.matches]]
+                        : [["RUNS", player.runs], ["AVG", fmt(player.batting_average, 1)], ["STRIKE RATE", fmt(player.strike_rate, 1)], ["WICKETS", player.wickets]])
+                    .map(([k, v]) => <div key={k} className="rounded-lg border border-primary/20 bg-primary/[0.07] px-2 py-2.5">
+                        <p className="text-[9px] font-semibold uppercase tracking-wider text-primary/80">{k}</p>
+                        <p className="num mt-1 text-lg font-bold tracking-tight">{v ?? "—"}</p>
+                    </div>)}
             </div>
 
             <div className="grid grid-cols-4 gap-px bg-border/40">

@@ -17,7 +17,10 @@ export function TeamBoard({ participants, room, meId, isHost = false, onHold }) 
                 const spent = p.purse_spent || 0;
                 const pct = room?.purse_limit ? Math.min(100, (spent / room.purse_limit) * 100) : 0;
                 const isMe = p.id === meId;
-                const full = (p.players_count || 0) >= (room?.squad_size || 11);
+                const maxSize = Number(room?.max_squad_size || room?.squad_size || 11);
+                const minSize = Number(room?.min_squad_size || room?.squad_size || 11);
+                const full = (p.players_count || 0) >= maxSize;
+                const minimumMet = (p.players_count || 0) >= minSize;
                 return (
                     <div
                         key={p.id}
@@ -39,7 +42,7 @@ export function TeamBoard({ participants, room, meId, isHost = false, onHold }) 
                                 {isMe ? <span className="rounded bg-primary/15 px-1 text-[9px] uppercase tracking-wide text-primary">You</span> : null}
                             </div>
                             <span className={cn("num text-[12px] font-semibold", full && "text-primary")}>
-                                {p.players_count || 0}/{room?.squad_size || 11}
+                                {p.players_count || 0}/{minSize}–{maxSize}
                             </span>
                         </div>
                         <div className="mt-1.5 flex items-center justify-between text-[11px]">
@@ -50,6 +53,7 @@ export function TeamBoard({ participants, room, meId, isHost = false, onHold }) 
                                 spent <Credits value={spent} unit={false} />
                             </span>
                         </div>
+                        <p className={`mt-1 text-[10px] ${minimumMet ? "text-primary" : "text-muted-foreground"}`}>{minimumMet ? "Minimum squad met" : `${Math.max(0, minSize - (p.players_count || 0))} more needed`}</p>
                         <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">
                             <div className="h-full rounded-full bg-primary/70" style={{ width: `${pct}%` }} />
                         </div>

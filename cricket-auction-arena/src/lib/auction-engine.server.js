@@ -46,8 +46,8 @@ export function nextMinBid(currentBid, basePrice) {
 }
 
 /** Highest amount a team may spend and still afford to fill its remaining slots. */
-export function maxBidAllowed({ purseRemaining, squadSize, playersCount, minPlayerPrice }) {
-    const slotsAfter = Math.max(0, squadSize - playersCount - 1);
+export function maxBidAllowed({ purseRemaining, squadSize, minSquadSize = squadSize, playersCount, minPlayerPrice }) {
+    const slotsAfter = Math.max(0, minSquadSize - playersCount - 1);
     return Math.max(0, Math.floor(purseRemaining - slotsAfter * minPlayerPrice));
 }
 

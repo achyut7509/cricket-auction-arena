@@ -53,3 +53,14 @@ test("computePool safely handles missing optional statistics", () => {
     assert.equal(Number.isFinite(pool[0].performance_score), true);
     assert.equal(Number.isNaN(pool[0].performance_score), false);
 });
+
+test("maximum bid reserves mandatory minimum slots rather than optional maximum slots", () => {
+    const maximum = maxBidAllowed({
+        purseRemaining: 1000,
+        squadSize: 15,
+        minSquadSize: 11,
+        playersCount: 5,
+        minPlayerPrice: 20,
+    });
+    assert.equal(maximum, 900);
+});

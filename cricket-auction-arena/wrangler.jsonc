@@ -13,5 +13,13 @@
       "database_id": "f125829c-e1ac-4551-b39c-d4f90be61c44",
       "migrations_dir": "migrations"
     }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "RoomRealtimeDurableObject" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1-room-realtime", "new_sqlite_classes": ["RoomRealtimeDurableObject"] }
   ]
 }
