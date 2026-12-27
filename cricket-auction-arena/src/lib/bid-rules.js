@@ -35,10 +35,12 @@ export function getSuggestedBids(currentBid, basePrice, configuredIncrement = 5,
  */
 export function getQuickBidCards(currentBid, basePrice, configuredIncrement = 5) {
     const increment = Math.max(1, Number(configuredIncrement) || 5);
-    const reference = Number(currentBid) > 0 ? Number(currentBid) : Number(basePrice || 0);
-    return [0, 1, 2].map((cardIndex) => ({
-        card: cardIndex + 1,
-        amounts: [0, 1, 2].map((step) => reference + (cardIndex + step) * increment),
+    const hasAcceptedBid = Number(currentBid) > 0;
+    const reference = hasAcceptedBid ? Number(currentBid) : Number(basePrice || 0);
+    const first = hasAcceptedBid ? reference + increment : reference;
+    return [0, 1, 2].map((index) => ({
+        card: index + 1,
+        amount: first + index * increment,
     }));
 }
 

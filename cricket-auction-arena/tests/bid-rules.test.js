@@ -13,31 +13,20 @@ test("suggested options move with the current highest bid", () => {
 
 
 test("three quick-bid cards follow the exact requested progression", () => {
-    assert.deepEqual(getQuickBidCards(0, 5, 5).map((card) => card.amounts), [
-        [5, 10, 15], [10, 15, 20], [15, 20, 25],
-    ]);
-    assert.deepEqual(getQuickBidCards(5, 5, 5).map((card) => card.amounts), [
-        [5, 10, 15], [10, 15, 20], [15, 20, 25],
-    ]);
-    assert.deepEqual(getQuickBidCards(10, 5, 5).map((card) => card.amounts), [
-        [10, 15, 20], [15, 20, 25], [20, 25, 30],
-    ]);
-    assert.deepEqual(getQuickBidCards(15, 5, 5).map((card) => card.amounts), [
-        [15, 20, 25], [20, 25, 30], [25, 30, 35],
-    ]);
+    assert.deepEqual(getQuickBidCards(0, 5, 5).map((card) => card.amount), [5, 10, 15]);
+    assert.deepEqual(getQuickBidCards(5, 5, 5).map((card) => card.amount), [10, 15, 20]);
+    assert.deepEqual(getQuickBidCards(10, 5, 5).map((card) => card.amount), [15, 20, 25]);
+    assert.deepEqual(getQuickBidCards(15, 5, 5).map((card) => card.amount), [20, 25, 30]);
 });
 
 test("quick-bid cards use the configured increment rather than a hardcoded amount", () => {
-    assert.deepEqual(getQuickBidCards(100, 100, 25).map((card) => card.amounts), [
-        [100, 125, 150], [125, 150, 175], [150, 175, 200],
-    ]);
+    assert.deepEqual(getQuickBidCards(0, 100, 25).map((card) => card.amount), [100, 125, 150]);
+    assert.deepEqual(getQuickBidCards(100, 100, 25).map((card) => card.amount), [125, 150, 175]);
 });
 
 test("consecutive accepted bids move all three cards from the latest accepted bid", () => {
-    const states = [5, 10, 15, 20].map((bid) => getQuickBidCards(bid, 5, 5).map((card) => card.amounts));
-    assert.deepEqual(states[1][0], [10, 15, 20]);
-    assert.deepEqual(states[2][1], [20, 25, 30]);
-    assert.deepEqual(states[3][2], [30, 35, 40]);
+    const states = [0, 5, 10, 15, 20, 25].map((bid) => getQuickBidCards(bid, 5, 5).map((card) => card.amount));
+    assert.deepEqual(states, [[5, 10, 15], [10, 15, 20], [15, 20, 25], [20, 25, 30], [25, 30, 35], [30, 35, 40]]);
 });
 
 test("custom bids must follow the exact configured increment", () => {
@@ -76,11 +65,12 @@ test("each open-bid lot starts with a server deadline exactly 60 seconds ahead",
     assert.equal(getInitialOpenBidDeadline(1_000), 61_000);
 });
 
-test("bids at 50, 48 and 20 seconds remaining do not reset a 60-second timer", () => {
+test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the original deadline", () => {
     const end = 60_000;
-    assert.equal(getLotEndAfterBid(end, 10_000, 15, 15), end);
-    assert.equal(getLotEndAfterBid(end, 12_000, 15, 15), end);
-    assert.equal(getLotEndAfterBid(end, 40_000, 15, 15), end);
+    for (const remainingSeconds of [55, 48, 40, 30, 20, 16]) {
+        const acceptedAt = end - remainingSeconds * 1000;
+        assert.equal(getLotEndAfterBid(end, acceptedAt, 15, 15), end, `${remainingSeconds}s remaining`);
+    }
 });
 
 test("a bid in the final 15 seconds resets the deadline to exactly 15 seconds from server acceptance", () => {
