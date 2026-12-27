@@ -157,3 +157,29 @@ export const bulkArchiveManagedPlayers = createServerFn({method:"POST"})
    });
    return {ok:true,archived};
  });
+
+// Permanently removes selected player-master rows from the bound Cloudflare D1 database.
+// Auction room/pool/bid history is intentionally retained so completed and active
+// auction records are not silently destroyed.
+export const bulkDeleteManagedPlayers = createServerFn({method:"POST"})
+ .middleware([requireUser]).validator(z.object({ids:z.array(z.string().min(1)).min(1).max(500)}))
+ .handler(async({data,context})=>{
+   const user=await requireHost(context); const db=context.getDB().asServiceRole;
+   const uniqueIds=[...new Set(data.ids)];
+   const players=await Promise.all(uniqueIds.map(id=>db.entities.PlayerMaster.get(id)));
+   const existing=players.filter(Boolean);
+   let deleted=0;
+   for(const player of existing){
+     await db.entities.PlayerMaster.delete(player.id);
+     deleted++;
+   }
+   await db.entities.ImportHistory.create({
+     administrator_id:user.id,administrator_email:user.email,
+     file_name:"Permanent bulk player deletion",import_type:"player_bulk_delete",
+     mode:"hard_delete",successful_rows:deleted,rejected_rows:uniqueIds.length-deleted,
+     duplicate_rows:0,deleted_player_ids:existing.map(p=>p.id),
+     deleted_player_names:existing.map(p=>p.full_name),
+     imported_at:new Date().toISOString(),status:"success"
+   });
+   return {ok:true,deleted,notFound:uniqueIds.length-deleted};
+ });

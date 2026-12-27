@@ -70,11 +70,7 @@ For hosted deployment, use the same command with `--remote` after applying the r
    npm run deploy
    ```
 
-The deployed Worker uses the same D1 binding and schema as local development. If the app reports `D1_ERROR: no such table: users`, confirm that `database_id` in `wrangler.jsonc` is the real ID returned by `wrangler d1 create`, then run `npm run db:init:remote` from this project folder. This command now also applies `0005_auth_tables_repair.sql`, which safely creates the authentication tables if they are missing. After it succeeds, deploy again with `npm run deploy`.
-
-If the app reports `Pbkdf2 failed: iteration counts above 100000 are not supported`, this release changes new password hashes to the Cloudflare-supported maximum of 100,000 iterations. Since a database missing the `users` table cannot contain the app's existing user records, the Host account will be provisioned on its first successful login after the schema migration. Existing accounts in a different/older database that already contain 210,000-iteration hashes cannot be verified by this Worker; do not simply change the iteration count on those stored hashes. Migrate/reset those accounts from an environment that can verify the old hashes, or use a clean D1 database.
-
-The Cloudflare free plan has request, storage, and compute quotas; it is not unlimited. Load-test expected bidder/spectator concurrency before a public event.
+The deployed Worker uses the same D1 binding and schema as local development. The Cloudflare free plan has request, storage, and compute quotas; it is not unlimited. Load-test expected bidder/spectator concurrency before a public event.
 
 ## Data model
 
@@ -92,7 +88,9 @@ Auction pools are built exclusively from Host-imported or Host-created player re
 
 ## Security notes
 
-- Passwords are PBKDF2-SHA-256 hashes with per-user salts and 100,000 iterations (the Cloudflare Workers Web Crypto limit used by this app).
+- New accounts are saved in D1 together with a login session, so registration signs the user in immediately. Passwords are PBKDF2-SHA-256 hashes with per-user salts and 100,000 iterations (the Cloudflare Workers Web Crypto limit).
+- The default Host account is provisioned on its first login if it does not already exist. Existing accounts are not overwritten.
+- Existing passwords hashed with 210,000 iterations cannot be verified by this Worker; those accounts must be reset or recreated after a safe data backup.
 - Sessions are stored as SHA-256 token hashes and expire after 30 days.
 - Admin-only write operations are checked on the server.
 - Configure HTTPS on production; session cookies are marked Secure when served over HTTPS.

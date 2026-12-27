@@ -15,5 +15,5 @@ export const entityCall = createServerFn({method:'POST'}).validator(z.object({en
 });
 export const authMe = createServerFn({method:'GET'}).handler(async()=>({user:await getCurrentUser(getRequest())}));
 export const authLogin = createServerFn({method:'POST'}).validator(z.object({email:z.string(),password:z.string()})).handler(async({data})=>loginUser(data.email,data.password));
-export const authRegister = createServerFn({method:'POST'}).validator(z.object({email:z.string(),password:z.string(),displayName:z.string().optional()})).handler(async({data})=>{const user=await registerUser(data.email,data.password,data.displayName); const result=await loginUser(data.email,data.password); return {...result,user};});
+export const authRegister = createServerFn({method:'POST'}).validator(z.object({email:z.string(),password:z.string(),displayName:z.string().optional()})).handler(async({data})=>registerUser(data.email,data.password,data.displayName));
 export const authLogout = createServerFn({method:'POST'}).handler(async()=>{await revokeSession(getRequest());return {success:true};});
