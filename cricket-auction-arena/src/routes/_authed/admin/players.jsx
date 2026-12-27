@@ -192,7 +192,8 @@ function AdminPlayers() {
     setBusy(true);
     try{
       const result=await bulkDeleteFn({data:{ids:selected}});
-      toast.success(`${result.deleted} player record(s) permanently deleted from D1.${result.notFound?` ${result.notFound} were already missing.`:""}`);
+      if(!result?.ok)throw new Error(result?.error||"The server did not confirm the deletion.");
+      toast.success(`${result.deleted} selected player record(s) permanently deleted from D1.${result.notFound?` ${result.notFound} were already missing.`:""}`);
       setSelected([]);await refresh();
     }catch(e){toast.error(e.message||"Permanent bulk deletion failed.");}
     finally{setBusy(false);}
@@ -237,10 +238,23 @@ function AdminPlayers() {
         <div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"/><Input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search player name or key" className="pl-9"/></div>
         <Button size="sm" variant="outline" onClick={refresh}>Refresh</Button>
       </div>
-      {selected.length>0&&<div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-secondary/50 p-2">
-        <span className="text-xs">{selected.length} selected</span><Input type="number" min="0" value={bulkPrice} onChange={e=>setBulkPrice(e.target.value)} placeholder="New base price" className="w-36"/>
-        <Button size="sm" onClick={bulkUpdate}>Apply base price</Button><Button size="sm" variant="outline" onClick={exportSelected}>Export selected</Button><Button size="sm" variant="destructive" onClick={bulkArchive} disabled={busy}>Archive selected</Button><Button size="sm" variant="destructive" onClick={bulkDelete} disabled={busy}>Delete permanently</Button><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button>
-      </div>}
+      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-secondary/40 p-3">
+        <div className="mr-2 min-w-[110px]">
+          <p className="text-sm font-semibold">Bulk actions</p>
+          <p className="text-xs text-muted-foreground">{selected.length} player(s) selected</p>
+        </div>
+        <Button size="sm" type="button" variant="outline" onClick={()=>setSelected(filtered.map(p=>p.id))} disabled={!filtered.length||busy}>Select all shown ({filtered.length})</Button>
+        <Button size="sm" type="button" variant="outline" onClick={()=>setSelected([])} disabled={!selected.length||busy}>Clear selection</Button>
+        <div className="flex min-w-[210px] flex-1 flex-wrap items-center gap-2">
+          <Input type="number" min="0" value={bulkPrice} onChange={e=>setBulkPrice(e.target.value)} placeholder="New base price" className="w-36" disabled={!selected.length||busy}/>
+          <Button size="sm" onClick={bulkUpdate} disabled={!selected.length||busy}>Apply price</Button>
+          <Button size="sm" variant="outline" onClick={exportSelected} disabled={!selected.length||busy}>Export selected</Button>
+          <Button size="sm" variant="destructive" onClick={bulkArchive} disabled={!selected.length||busy}>Archive selected</Button>
+          <Button size="sm" variant="destructive" onClick={bulkDelete} disabled={!selected.length||busy}>
+            <Trash2 className="mr-1 h-4 w-4"/>Delete selected ({selected.length})
+          </Button>
+        </div>
+      </div>
       {!rows?<div className="space-y-2">{[0,1,2].map(i=><Skeleton key={i} className="h-10"/> )}</div>:<div className="overflow-x-auto"><table className="w-full min-w-[900px] text-xs">
         <thead><tr className="border-b text-left text-muted-foreground"><th className="p-2"><input type="checkbox" checked={filtered.length>0&&filtered.every(p=>selected.includes(p.id))} onChange={e=>setSelected(e.target.checked?filtered.map(p=>p.id):[])}/></th>{["Player Name","Runs","Highest","Batting Avg","Batting SR","Wickets","Economy","Captaincy Win %","Base Price","Actions"].map(h=><th key={h} className="p-2">{h}</th>)}</tr></thead>
         <tbody>{filtered.map(p=><tr key={p.id} className="border-b border-border/60 hover:bg-secondary/20">
