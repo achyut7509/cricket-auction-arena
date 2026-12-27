@@ -1,6 +1,21 @@
 /** Shared, deterministic open-auction bid rules used by both UI and Worker. */
 export const OPEN_BID_TIMER_SECONDS = 60;
 export const FINAL_BID_WINDOW_SECONDS = 15;
+
+/** Normalize persisted epoch timestamps. Older deployments occasionally stored
+ * epoch seconds while current Workers use epoch milliseconds. */
+export function normalizeEpochMilliseconds(value) {
+    const timestamp = Number(value || 0);
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return 0;
+    return timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
+}
+
+/** One source of truth for auction increment configuration across UI and Worker. */
+export function getRoomBidIncrement(room) {
+    return getConfiguredBidIncrement(
+        room?.base_bid_increment ?? room?.minimum_custom_bid_increment ?? room?.bid_increment ?? 5,
+    );
+}
 export function getInitialOpenBidDeadline(serverNow) {
     return Number(serverNow) + OPEN_BID_TIMER_SECONDS * 1000;
 }
@@ -61,6 +76,30 @@ export function isValidIncrementBid(amount, currentBid, basePrice, configuredInc
     const differenceUnits = bidUnits - referenceUnits;
     if (!hasAcceptedBid && differenceUnits === 0) return true;
     return differenceUnits >= incrementUnits && differenceUnits % incrementUnits === 0;
+}
+
+export function getBidIncrementValidation(amount, currentBid, basePrice, configuredIncrement = 5) {
+    const bidUnits = toCurrencyUnits(amount);
+    const currentUnits = toCurrencyUnits(currentBid || 0);
+    const baseUnits = toCurrencyUnits(basePrice || 0);
+    const incrementUnits = positiveIncrementUnits(configuredIncrement);
+    if (![bidUnits, currentUnits, baseUnits, incrementUnits].every(Number.isSafeInteger) || incrementUnits <= 0) {
+        return { valid: false, reason: "invalid_amount", minimum: NaN, reference: NaN, increment: fromCurrencyUnits(incrementUnits) };
+    }
+    const hasAcceptedBid = currentUnits > 0;
+    const referenceUnits = hasAcceptedBid ? currentUnits : baseUnits;
+    const minimumUnits = hasAcceptedBid ? referenceUnits + incrementUnits : referenceUnits;
+    const differenceUnits = bidUnits - referenceUnits;
+    const valid = !hasAcceptedBid && differenceUnits === 0
+        ? true
+        : differenceUnits >= incrementUnits && differenceUnits % incrementUnits === 0;
+    return {
+        valid,
+        reason: valid ? "" : bidUnits < minimumUnits ? "stale_bid" : "invalid_increment",
+        minimum: fromCurrencyUnits(minimumUnits),
+        reference: fromCurrencyUnits(referenceUnits),
+        increment: fromCurrencyUnits(incrementUnits),
+    };
 }
 
 export function getSuggestedBids(currentBid, basePrice, configuredIncrement = 5, maximum = Number.MAX_SAFE_INTEGER) {

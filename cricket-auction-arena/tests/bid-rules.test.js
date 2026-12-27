@@ -137,3 +137,34 @@ test("currency increment arithmetic uses integer paise without floating point mo
     assert.equal(isValidIncrementBid(10.15, 10.05, 10, 0.05), true);
     assert.equal(isValidIncrementBid(10.17, 10.05, 10, 0.05), false);
 });
+
+test("increment validation returns precise stale and increment reasons using the latest reference", async () => {
+    const { getBidIncrementValidation } = await import("../src/lib/bid-rules.js");
+    assert.deepEqual(getBidIncrementValidation(5, 0, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(10, 5, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(15, 10, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(20, 15, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(27, 20, 5, 5).reason, "invalid_increment");
+    assert.equal(getBidIncrementValidation(22, 20, 5, 5).reason, "stale_bid");
+    assert.equal(getBidIncrementValidation(15, 20, 5, 5).reason, "stale_bid");
+});
+
+test("configured increment aliases resolve identically for older and current room records", async () => {
+    const { getRoomBidIncrement } = await import("../src/lib/bid-rules.js");
+    assert.equal(getRoomBidIncrement({ base_bid_increment: 10 }), 10);
+    assert.equal(getRoomBidIncrement({ minimum_custom_bid_increment: 7 }), 7);
+    assert.equal(getRoomBidIncrement({ bid_increment: 2.5 }), 2.5);
+    assert.equal(getRoomBidIncrement({}), 5);
+});
+
+test("legacy epoch seconds are normalized to milliseconds without changing modern timestamps", async () => {
+    const { normalizeEpochMilliseconds } = await import("../src/lib/bid-rules.js");
+    assert.equal(normalizeEpochMilliseconds(1_800_000_000), 1_800_000_000_000);
+    assert.equal(normalizeEpochMilliseconds(1_800_000_000_000), 1_800_000_000_000);
+    assert.equal(normalizeEpochMilliseconds(0), 0);
+});
+
+test("card amounts remain anchored to a non-round current bid and configured increment", () => {
+    assert.deepEqual(getQuickBidCards(6, 5, 5).map((card) => card.amount), [11, 16, 21]);
+    assert.deepEqual(getQuickBidCards(100, 90, 7).map((card) => card.amount), [107, 114, 121]);
+});

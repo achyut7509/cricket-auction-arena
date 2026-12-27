@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { getNextMinimumBid, isValidIncrementBid, isFinalRequiredSlot, normalizeCustomBid, getInitialOpenBidDeadline, getConfiguredBidIncrement } from "@/lib/bid-rules";
+import { getNextMinimumBid, getBidIncrementValidation, isFinalRequiredSlot, normalizeCustomBid, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
 import { publishRoomUpdate } from "@/lib/db.server";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
@@ -52,7 +52,7 @@ function publicRoomState(room) {
         "current_lot_name", "current_lot_base", "current_high_bid", "current_high_bidder_id",
         "current_high_bidder_name", "bid_count", "lot_ends_at", "hold_ends_at", "paused_remaining",
         "auction_version", "lot_seq", "sold_count", "unsold_count", "pool_size", "event_sequence",
-        "last_bid_extended_at", "timer_extension_count", "base_bid_increment", "recent_bids",
+        "last_bid_extended_at", "timer_extension_count", "base_bid_increment", "minimum_custom_bid_increment", "bid_increment", "lot_started_at", "timer_state", "recent_bids",
         "unsold_round_started", "last_sold_name", "last_sold_price", "last_sold_to",
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
@@ -168,10 +168,13 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
 async function openLot(db, room, player, shouldBroadcast = true) {
     // Open-bid lots always begin with the full 60-second clock. The 15-second
     // anti-sniping window is applied only after an accepted bid in the final window.
+    const serverNow = Date.now();
     const deadline = room.auction_type === "sealed"
-        ? Date.now() + (room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds) * 1000
-        : getInitialOpenBidDeadline(Date.now());
+        ? serverNow + (room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds) * 1000
+        : getInitialOpenBidDeadline(serverNow);
     const patch = {
+        lot_started_at: serverNow,
+        timer_state: "running",
         current_lot_key: player.player_key,
         current_lot_name: player.full_name,
         current_lot_base: player.base_price,
@@ -516,6 +519,36 @@ export const getRoomState = createServerFn({ method: "POST" })
         const user = context.user;
         let room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
+
+        // Repair legacy active lots whose deadline was persisted in epoch seconds.
+        // If an active, never-bid lot has no deadline, start one fresh 60s clock
+        // exactly once using the room CAS; never restart a lot that already has bids.
+        if (room.status === "AUCTION_LIVE" && ["live", "sealed"].includes(room.current_lot_status)) {
+            const storedDeadline = Number(room.lot_ends_at || 0);
+            const normalizedDeadline = normalizeEpochMilliseconds(storedDeadline);
+            let timerPatch = null;
+            if (storedDeadline > 0 && normalizedDeadline !== storedDeadline) {
+                timerPatch = { lot_ends_at: normalizedDeadline };
+            } else if (storedDeadline <= 0 && Number(room.current_high_bid || 0) <= 0) {
+                const serverNow = Date.now();
+                timerPatch = {
+                    lot_ends_at: room.auction_type === "sealed"
+                        ? serverNow + Math.max(1, Number(room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds)) * 1000
+                        : getInitialOpenBidDeadline(serverNow),
+                    lot_started_at: serverNow,
+                    timer_state: "running",
+                };
+            }
+            if (timerPatch) {
+                const repaired = await casRoom(db, room, timerPatch);
+                if (repaired) {
+                    room = repaired;
+                    await publishRoomUpdate(room.room_code, { type: "timer_repaired", refresh: true, room: publicRoomState(room), serverNow: Date.now() }).catch(() => {});
+                } else {
+                    room = await loadRoom(db, data.roomCode);
+                }
+            }
+        }
         if (room.status === "AUCTION_HELD" && Number(room.hold_ends_at || 0) > 0 && Number(room.hold_ends_at) <= Date.now()) {
             const resumed = await casRoom(db, room, {
                 status: "AUCTION_LIVE",
@@ -656,7 +689,7 @@ export const getRoomState = createServerFn({ method: "POST" })
             events,
             poolStats,
             mySealedBid,
-            nextMinBid: getNextMinimumBid(room.current_high_bid || 0, room.current_lot_base || 0, room.base_bid_increment || 5),
+            nextMinBid: getNextMinimumBid(room.current_high_bid || 0, room.current_lot_base || 0, getRoomBidIncrement(room)),
             maxBid,
         };
     });
@@ -811,12 +844,20 @@ export const placeBid = createServerFn({ method: 'POST' })
         idempotencyKey: z.string().min(6).max(64),
         allIn: z.boolean().optional().default(false),
         customBid: z.boolean().optional().default(false),
+        expectedCurrentBid: z.number().nonnegative().optional(),
     }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const user = context.user;
         let room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: 'Room not found.' };
+        if (room.status === "AUCTION_LIVE" && room.current_lot_status === "live") {
+            const storedDeadline = Number(room.lot_ends_at || 0);
+            const normalizedDeadline = normalizeEpochMilliseconds(storedDeadline);
+            if (storedDeadline > 0 && normalizedDeadline !== storedDeadline) {
+                room = await casRoom(db, room, { lot_ends_at: normalizedDeadline }) || await loadRoom(db, data.roomCode);
+            }
+        }
         const me = await myParticipant(db, room, user.id);
         if (!me) return { ok: false, error: 'You are not bidding in this room.' };
         if (me.is_spectator || me.participant_role === 'spectator') {
@@ -843,7 +884,7 @@ export const placeBid = createServerFn({ method: 'POST' })
             const maximumCalculation = await calculateMaximumBid(db, room, me);
             if (maximumCalculation.insufficientPool) return { ok: false, error: 'There are not enough eligible players left to complete the mandatory squad.', insufficientPool: true };
             cap = maximumCalculation.amount;
-            const increment = getConfiguredBidIncrement(room.base_bid_increment);
+            const increment = getRoomBidIncrement(room);
             const currentBid = Number(room.current_high_bid || 0);
             const basePrice = Number(room.current_lot_base || 0);
             const minimum = getNextMinimumBid(currentBid, basePrice, increment);
@@ -860,13 +901,20 @@ export const placeBid = createServerFn({ method: 'POST' })
                 acceptedAmount = data.customBid
                     ? normalizeCustomBid(Math.max(acceptedAmount, minimum), currentBid, basePrice, increment)
                     : Number(data.amount);
-                if (!isValidIncrementBid(acceptedAmount, currentBid, basePrice, increment)) {
+                const validation = getBidIncrementValidation(acceptedAmount, currentBid, basePrice, increment);
+                if (!validation.valid) {
+                    // A card can be stale even when its amount is above the new
+                    // minimum but no longer lies on the new increment ladder.
+                    // Distinguish that race from a genuinely malformed custom bid.
+                    const snapshotChanged = data.expectedCurrentBid !== undefined
+                        && Number(data.expectedCurrentBid) !== currentBid;
+                    const stale = validation.reason === "stale_bid" || snapshotChanged;
                     return {
                         ok: false,
-                        stale: acceptedAmount < minimum,
-                        error: acceptedAmount < minimum
-                            ? `Another bidder has moved the price. The latest minimum is ${minimum}. Select an updated card.`
-                            : `Bid must follow the configured increment of ${increment}.`,
+                        stale,
+                        error: stale
+                            ? `The auction price changed after these cards were displayed. Current bid is ${currentBid}; latest minimum is ${minimum}. The cards have been refreshed.`
+                            : `Bid does not follow the configured increment of ${increment}. The reference amount is ${validation.reference}; valid bids must increase by exact multiples of ${increment}.`,
                         currentBid,
                         minimum,
                         correctedAmount: minimum,
@@ -915,7 +963,7 @@ export const placeBid = createServerFn({ method: 'POST' })
             highestBidder: { id: me.id, display_name: me.display_name, team_name: me.team_name, avatar: me.avatar || '' },
             event: bidEvent,
         }).catch(() => {});
-        return { ok: true, acceptedAmount, adjusted: acceptedAmount !== data.amount, minimum: getNextMinimumBid(acceptedAmount, room.current_lot_base || 0, room.base_bid_increment || 5) };
+        return { ok: true, acceptedAmount, adjusted: acceptedAmount !== data.amount, minimum: getNextMinimumBid(acceptedAmount, room.current_lot_base || 0, getRoomBidIncrement(room)) };
     });
 
 export const submitSealedBid = createServerFn({ method: "POST" })

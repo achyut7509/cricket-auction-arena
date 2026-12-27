@@ -3,7 +3,7 @@ import { CheckCircle2, Clock3, Loader2, Lock, Timer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { getQuickBidCards, getConfiguredBidIncrement } from "@/lib/bid-rules";
+import { getQuickBidCards, getRoomBidIncrement } from "@/lib/bid-rules";
 
 function newKey() {
     return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -18,7 +18,7 @@ export function BidConsole({
     room, me, maxBid, nextMin, remaining, onBid, onSealedBid,
     onUseHold, mySealedBid, busy, isLive,
 }) {
-    const increment = getConfiguredBidIncrement(room?.base_bid_increment);
+    const increment = getRoomBidIncrement(room);
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
     const [amount, setAmount] = useState(nextMin || basePrice || 0);
@@ -38,7 +38,8 @@ export function BidConsole({
     const squadFull = me ? (me.players_count || 0) >= room.squad_size : false;
     const leading = me && room?.current_high_bidder_id === me.id;
     const isSpectator = me?.is_spectator || me?.participant_role === "spectator";
-    const closed = !isLive || remaining <= 0;
+    const timerStarted = Number(room?.lot_ends_at || 0) > 0;
+    const closed = !isLive || !timerStarted || remaining <= 0;
     const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
     const holdsAllowed = Math.max(0, Number(room?.bidder_hold_count || 0));
     const holdsRemaining = Math.max(0, holdsAllowed - Number(me?.holds_used || 0));
@@ -48,7 +49,7 @@ export function BidConsole({
         if (disabled || pendingAmounts.has(bidAmount)) return;
         setPendingAmounts((current) => new Set(current).add(bidAmount));
         try {
-            await onBid(bidAmount, newKey(), allIn, customBid);
+            await onBid(bidAmount, newKey(), allIn, customBid, currentBid);
         } finally {
             setPendingAmounts((current) => {
                 const next = new Set(current);
@@ -98,7 +99,7 @@ export function BidConsole({
         <div className="border-t border-border/60 bg-background/40 px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] uppercase tracking-wider text-muted-foreground">{leading ? "You hold the highest bid" : `Next minimum ${formatInr(nextMin)}`}</p>
-                <p className={cn("flex items-center gap-1 text-sm font-semibold tabular-nums", isLive && remaining <= 15000 ? "text-destructive animate-pulse" : "text-muted-foreground")}><Timer className="h-4 w-4" /> {isLive ? `${Math.max(0, Math.ceil(remaining / 1000))}s` : room.status === "AUCTION_HELD" ? "On hold" : "Paused"}</p>
+                <p className={cn("flex items-center gap-1 text-sm font-semibold tabular-nums", isLive && remaining <= 15000 ? "text-destructive animate-pulse" : "text-muted-foreground")}><Timer className="h-4 w-4" /> {room.status === "AUCTION_HELD" ? "On hold" : !timerStarted ? "Waiting for host to start bidding" : isLive ? `${Math.max(0, Math.ceil(remaining / 1000))}s` : "Paused"}</p>
             </div>
 
             {Number(room.timer_extension_count || 0) > 0 ? (

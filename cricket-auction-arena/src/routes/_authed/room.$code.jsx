@@ -166,8 +166,8 @@ function AuctionView({
     room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
     serverOffset, onNominate, onBid, onSealedBid, onPause, onResume, onUseHold, onStartUnsold, onSettle, onSkip, onFinalize, onHold,
 }) {
-    const remaining = useCountdown((room.lot_ends_at || 0) - (serverOffset || 0));
-    const holdRemaining = useCountdown((room.hold_ends_at || 0) - (serverOffset || 0));
+    const remaining = useCountdown(room.lot_ends_at || 0, serverOffset);
+    const holdRemaining = useCountdown(room.hold_ends_at || 0, serverOffset);
     const isLive = room.status === "AUCTION_LIVE";
     const openLot = ["live", "sealed"].includes(room.current_lot_status);
     const myTeam = me?.team_name || "Spectator";

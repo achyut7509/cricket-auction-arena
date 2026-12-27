@@ -1,4 +1,5 @@
 import { Crown, TrendingUp, UserRound } from "lucide-react";
+import { getRoomBidIncrement, getNextMinimumBid } from "@/lib/bid-rules";
 
 function inr(value) {
     const amount = Number.isFinite(Number(value)) ? Number(value) : 0;
@@ -39,8 +40,8 @@ export function BidSummaryCards({ room, highestBidder }) {
             </SummaryCard>
 
             <SummaryCard title="Next minimum bid" icon={TrendingUp}>
-                <p className="num text-2xl font-extrabold tracking-tight">{inr(room?.next_min_bid ?? (Number(room?.current_high_bid || 0) > 0 ? Number(room.current_high_bid) + Number(room?.base_bid_increment || 5) : room?.current_lot_base || 0))}</p>
-                <p className="mt-1 text-[10.5px] text-muted-foreground">Increment: {inr(room?.base_bid_increment || 5)}</p>
+                <p className="num text-2xl font-extrabold tracking-tight">{inr(room?.next_min_bid ?? nextMinimum)}</p>
+                <p className="mt-1 text-[10.5px] text-muted-foreground">Increment: {inr(increment)}</p>
                 <p className="mt-1 text-[10.5px] text-muted-foreground">Updates after every accepted bid</p>
             </SummaryCard>
 

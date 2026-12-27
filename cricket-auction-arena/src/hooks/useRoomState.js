@@ -198,13 +198,18 @@ export function useRoomState(code) {
     return { state, error, loading, refresh, serverOffset, realtimeConnected };
 }
 
-export function useCountdown(endsAt) {
-    const [remaining, setRemaining] = useState(() => Math.max(0, (endsAt || 0) - Date.now()));
+export function useCountdown(serverDeadline, serverOffset = 0) {
+    // serverOffset = server epoch - client epoch. Convert the server deadline
+    // into the client's epoch once per render; never interpret seconds as ms.
+    const rawDeadline = Number(serverDeadline || 0);
+    const deadlineMs = rawDeadline > 0 && rawDeadline < 1_000_000_000_000 ? rawDeadline * 1000 : rawDeadline;
+    const clientDeadline = deadlineMs > 0 ? deadlineMs - Number(serverOffset || 0) : 0;
+    const [remaining, setRemaining] = useState(() => clientDeadline > 0 ? Math.max(0, clientDeadline - Date.now()) : 0);
     useEffect(() => {
-        const update = () => setRemaining(Math.max(0, (endsAt || 0) - Date.now()));
+        const update = () => setRemaining(clientDeadline > 0 ? Math.max(0, clientDeadline - Date.now()) : 0);
         update();
         const id = setInterval(update, 200);
         return () => clearInterval(id);
-    }, [endsAt]);
+    }, [clientDeadline]);
     return remaining;
 }

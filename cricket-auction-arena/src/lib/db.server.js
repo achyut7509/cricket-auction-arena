@@ -159,7 +159,8 @@ export function entityStore(database = null) {
         const old = await this.get(roomId);
         if (!old) return null;
         const acceptanceNow = Date.now();
-        const previousDeadline = Number(old.lot_ends_at || 0);
+        const storedDeadline = Number(old.lot_ends_at || 0);
+        const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
         const remainingAtAcceptance = previousDeadline - acceptanceNow;
         const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance <= 15_000;
         const merged = {

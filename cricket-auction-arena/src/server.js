@@ -86,7 +86,8 @@ export class RoomRealtimeDurableObject {
             if (room?.status === 'AUCTION_HELD' && Number(room.hold_ends_at) > 0) {
                 await this.state.storage.setAlarm(Number(room.hold_ends_at));
             } else if (room?.status === 'AUCTION_LIVE' && ['live', 'sealed'].includes(room.current_lot_status) && Number(room.lot_ends_at) > 0) {
-                await this.state.storage.setAlarm(Number(room.lot_ends_at));
+                const rawDeadline = Number(room.lot_ends_at);
+                await this.state.storage.setAlarm(rawDeadline < 1_000_000_000_000 ? rawDeadline * 1000 : rawDeadline);
             } else if (room && (room.status !== 'AUCTION_LIVE' || !['live', 'sealed'].includes(room.current_lot_status))) {
                 await this.state.storage.deleteAlarm();
             }
@@ -118,7 +119,8 @@ export class RoomRealtimeDurableObject {
             const row = await this.env.DB.prepare(`SELECT data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code'))=? LIMIT 1`).bind(roomCode).first();
             if (row) {
                 const room = JSON.parse(row.data || '{}');
-                const deadline = Number(room.lot_ends_at || 0);
+                const rawDeadline = Number(room.lot_ends_at || 0);
+                const deadline = rawDeadline > 0 && rawDeadline < 1_000_000_000_000 ? rawDeadline * 1000 : rawDeadline;
                 if (room.status === 'AUCTION_HELD' && Number(room.hold_ends_at || 0) > Date.now()) {
                     await this.state.storage.setAlarm(Number(room.hold_ends_at));
                 } else if (room.status === 'AUCTION_LIVE' && ['live', 'sealed'].includes(room.current_lot_status) && deadline > Date.now()) {
@@ -139,6 +141,13 @@ export class RoomRealtimeDurableObject {
         if (!row) return;
         const room = JSON.parse(row.data || '{}');
         const now = Date.now();
+
+        // Legacy rooms may contain epoch seconds. Normalize before comparing
+        // deadlines or scheduling the Durable Object alarm.
+        const rawLotDeadline = Number(room.lot_ends_at || 0);
+        if (rawLotDeadline > 0 && rawLotDeadline < 1_000_000_000_000) {
+            room.lot_ends_at = rawLotDeadline * 1000;
+        }
 
         // Bidder holds are server-timed too. Resume the frozen lot even if the
         // host's browser is closed, then broadcast the authoritative new deadline.
@@ -180,7 +189,8 @@ export class RoomRealtimeDurableObject {
         }
 
         if (room.status !== 'AUCTION_LIVE' || !['live', 'sealed'].includes(room.current_lot_status)) return;
-        const deadline = Number(room.lot_ends_at || 0);
+        const rawDeadline = Number(room.lot_ends_at || 0);
+        const deadline = rawDeadline > 0 && rawDeadline < 1_000_000_000_000 ? rawDeadline * 1000 : rawDeadline;
         if (!deadline) return;
         if (deadline > now) {
             await this.state.storage.setAlarm(deadline);
