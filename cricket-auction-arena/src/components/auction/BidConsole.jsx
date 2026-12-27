@@ -3,7 +3,7 @@ import { CheckCircle2, Clock3, Loader2, Lock, Timer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { getQuickBidCards } from "@/lib/bid-rules";
+import { getQuickBidCards, getConfiguredBidIncrement } from "@/lib/bid-rules";
 
 function newKey() {
     return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -18,7 +18,7 @@ export function BidConsole({
     room, me, maxBid, nextMin, remaining, onBid, onSealedBid,
     onUseHold, mySealedBid, busy, isLive,
 }) {
-    const increment = Math.max(1, Number(room?.base_bid_increment || 5));
+    const increment = getConfiguredBidIncrement(room?.base_bid_increment);
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
     const [amount, setAmount] = useState(nextMin || basePrice || 0);

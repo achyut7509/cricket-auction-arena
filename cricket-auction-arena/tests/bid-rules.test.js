@@ -107,3 +107,33 @@ test("timer extension is unchanged by bids above 15 seconds and resets on every 
     assert.equal(getLotEndAfterBid(firstExtension, 50_000, 15, 15), 65_000);
     assert.equal(getLotEndAfterBid(65_000, 60_000, 15, 15), 75_000);
 });
+
+test("increment validation is relative to the latest reference, not zero", () => {
+    assert.equal(isValidIncrementBid(5, 0, 5, 5), true); // opening bid equals base
+    assert.equal(isValidIncrementBid(10, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(15, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(20, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(11, 6, 5, 5), true);
+    assert.equal(isValidIncrementBid(16, 6, 5, 5), true);
+    assert.equal(isValidIncrementBid(21, 6, 5, 5), true);
+    assert.equal(isValidIncrementBid(20, 15, 5, 5), true);
+    assert.equal(isValidIncrementBid(25, 15, 5, 5), true);
+    assert.equal(isValidIncrementBid(22, 20, 5, 5), false);
+    assert.equal(isValidIncrementBid(23, 20, 5, 5), false);
+});
+
+test("quick bid cards use the same relative increment calculation for a non-multiple current bid", () => {
+    assert.deepEqual(getQuickBidCards(6, 5, 5).map((card) => card.amount), [11, 16, 21]);
+});
+
+test("increment validation supports configured increments other than five", () => {
+    assert.equal(isValidIncrementBid(113, 103, 10, 10), true);
+    assert.equal(isValidIncrementBid(123, 103, 10, 10), true);
+    assert.equal(isValidIncrementBid(118, 103, 10, 10), false);
+    assert.equal(isValidIncrementBid(107, 103, 10, 2), true);
+});
+
+test("currency increment arithmetic uses integer paise without floating point modulo", () => {
+    assert.equal(isValidIncrementBid(10.15, 10.05, 10, 0.05), true);
+    assert.equal(isValidIncrementBid(10.17, 10.05, 10, 0.05), false);
+});

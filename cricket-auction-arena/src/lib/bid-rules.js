@@ -4,29 +4,70 @@ export const FINAL_BID_WINDOW_SECONDS = 15;
 export function getInitialOpenBidDeadline(serverNow) {
     return Number(serverNow) + OPEN_BID_TIMER_SECONDS * 1000;
 }
-export function getNextMinimumBid(currentBid, basePrice, configuredIncrement = 5) {
-    const increment = Math.max(1, Number(configuredIncrement) || 5);
-    return Number(currentBid) > 0
-        ? Number(currentBid) + increment
-        : Number(basePrice || 0);
+/** Convert a rupee amount to integer paise without floating-point arithmetic.
+ * D1 currently stores/display amounts in whole rupees; using paise internally
+ * keeps the validation safe if decimal INR values are introduced later.
+ */
+export function toCurrencyUnits(value) {
+    if (typeof value === "number" && !Number.isFinite(value)) return NaN;
+    const raw = String(value ?? "0").trim().replace(/^[₹\s]+|[\s,]+$/g, "");
+    const match = raw.match(/^(-?)(\d+)(?:\.(\d{1,2}))?$/);
+    if (!match) return NaN;
+    const whole = Number(match[2]);
+    const fraction = Number((match[3] || "").padEnd(2, "0"));
+    const units = whole * 100 + fraction;
+    if (!Number.isSafeInteger(units)) return NaN;
+    return match[1] === "-" ? -units : units;
 }
 
+export function fromCurrencyUnits(units) {
+    return Number.isSafeInteger(units) ? units / 100 : NaN;
+}
+
+export function getConfiguredBidIncrement(configuredIncrement = 5) {
+    const units = toCurrencyUnits(configuredIncrement);
+    const safeUnits = Number.isSafeInteger(units) && units > 0 ? units : toCurrencyUnits(5);
+    return fromCurrencyUnits(safeUnits);
+}
+
+function positiveIncrementUnits(configuredIncrement = 5) {
+    return toCurrencyUnits(getConfiguredBidIncrement(configuredIncrement));
+}
+
+export function getNextMinimumBid(currentBid, basePrice, configuredIncrement = 5) {
+    const currentUnits = toCurrencyUnits(currentBid || 0);
+    const baseUnits = toCurrencyUnits(basePrice || 0);
+    const incrementUnits = positiveIncrementUnits(configuredIncrement);
+    const referenceUnits = currentUnits > 0 ? currentUnits : baseUnits;
+    const nextUnits = currentUnits > 0 ? referenceUnits + incrementUnits : referenceUnits;
+    return fromCurrencyUnits(nextUnits);
+}
+
+/**
+ * First bid may equal the base price. After a bid exists, every bid must be
+ * at least one configured increment above the latest accepted bid, and its
+ * difference from that reference must be an exact increment multiple.
+ */
 export function isValidIncrementBid(amount, currentBid, basePrice, configuredIncrement = 5) {
-    const increment = Math.max(1, Number(configuredIncrement) || 5);
-    const reference = Number(currentBid) > 0 ? Number(currentBid) : Number(basePrice || 0);
-    const bid = Number(amount);
-    return Number.isSafeInteger(bid)
-        && bid >= getNextMinimumBid(currentBid, basePrice, increment)
-        && (bid - reference) % increment === 0;
+    const bidUnits = toCurrencyUnits(amount);
+    const currentUnits = toCurrencyUnits(currentBid || 0);
+    const baseUnits = toCurrencyUnits(basePrice || 0);
+    const incrementUnits = positiveIncrementUnits(configuredIncrement);
+    if (![bidUnits, currentUnits, baseUnits, incrementUnits].every(Number.isSafeInteger) || incrementUnits <= 0) return false;
+
+    // The opening bid can be exactly the base price (difference zero).
+    const hasAcceptedBid = currentUnits > 0;
+    const referenceUnits = hasAcceptedBid ? currentUnits : baseUnits;
+    const differenceUnits = bidUnits - referenceUnits;
+    if (!hasAcceptedBid && differenceUnits === 0) return true;
+    return differenceUnits >= incrementUnits && differenceUnits % incrementUnits === 0;
 }
 
 export function getSuggestedBids(currentBid, basePrice, configuredIncrement = 5, maximum = Number.MAX_SAFE_INTEGER) {
-    const increment = Math.max(1, Number(configuredIncrement) || 5);
-    const hasBid = Number(currentBid) > 0;
-    const first = hasBid ? Number(currentBid) + increment : Number(basePrice || 0);
-    return [0, 1, 2]
-        .map((step) => first + step * increment)
-        .filter((amount) => Number.isSafeInteger(amount) && amount <= Number(maximum));
+    const maxUnits = toCurrencyUnits(maximum);
+    return getQuickBidCards(currentBid, basePrice, configuredIncrement)
+        .map((card) => card.amount)
+        .filter((amount) => Number.isSafeInteger(toCurrencyUnits(amount)) && toCurrencyUnits(amount) <= maxUnits);
 }
 
 /** Three stable quick-bid cards. Values are derived from the current accepted bid
@@ -34,25 +75,29 @@ export function getSuggestedBids(currentBid, basePrice, configuredIncrement = 5,
  * Values at/below the next legal bid remain visible but are disabled by the UI.
  */
 export function getQuickBidCards(currentBid, basePrice, configuredIncrement = 5) {
-    const increment = Math.max(1, Number(configuredIncrement) || 5);
-    const hasAcceptedBid = Number(currentBid) > 0;
-    const reference = hasAcceptedBid ? Number(currentBid) : Number(basePrice || 0);
-    const first = hasAcceptedBid ? reference + increment : reference;
+    const currentUnits = toCurrencyUnits(currentBid || 0);
+    const baseUnits = toCurrencyUnits(basePrice || 0);
+    const incrementUnits = positiveIncrementUnits(configuredIncrement);
+    const hasAcceptedBid = currentUnits > 0;
+    const referenceUnits = hasAcceptedBid ? currentUnits : baseUnits;
+    const firstUnits = hasAcceptedBid ? referenceUnits + incrementUnits : referenceUnits;
     return [0, 1, 2].map((index) => ({
         card: index + 1,
-        amount: first + index * increment,
+        amount: fromCurrencyUnits(firstUnits + index * incrementUnits),
     }));
 }
 
 /** Round a typed custom amount upward to the next legal increment. */
 export function normalizeCustomBid(amount, currentBid, basePrice, configuredIncrement = 5) {
-    const increment = Math.max(1, Number(configuredIncrement) || 5);
-    const reference = Number(currentBid) > 0 ? Number(currentBid) : Number(basePrice || 0);
-    const minimum = getNextMinimumBid(currentBid, basePrice, increment);
-    const numeric = Number(amount);
-    if (!Number.isFinite(numeric)) return minimum;
-    if (numeric <= minimum) return minimum;
-    return reference + Math.ceil((numeric - reference) / increment) * increment;
+    const currentUnits = toCurrencyUnits(currentBid || 0);
+    const baseUnits = toCurrencyUnits(basePrice || 0);
+    const incrementUnits = positiveIncrementUnits(configuredIncrement);
+    const referenceUnits = currentUnits > 0 ? currentUnits : baseUnits;
+    const minimumUnits = currentUnits > 0 ? referenceUnits + incrementUnits : referenceUnits;
+    const amountUnits = toCurrencyUnits(amount);
+    if (!Number.isSafeInteger(amountUnits) || amountUnits <= minimumUnits) return fromCurrencyUnits(minimumUnits);
+    const steps = Math.ceil((amountUnits - referenceUnits) / incrementUnits);
+    return fromCurrencyUnits(referenceUnits + Math.max(1, steps) * incrementUnits);
 }
 
 /** All-In is restricted to the final slot needed to satisfy the minimum squad. */

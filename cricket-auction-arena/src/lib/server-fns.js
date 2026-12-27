@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { getNextMinimumBid, isValidIncrementBid, isFinalRequiredSlot, normalizeCustomBid, getInitialOpenBidDeadline } from "@/lib/bid-rules";
+import { getNextMinimumBid, isValidIncrementBid, isFinalRequiredSlot, normalizeCustomBid, getInitialOpenBidDeadline, getConfiguredBidIncrement } from "@/lib/bid-rules";
 import { publishRoomUpdate } from "@/lib/db.server";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
@@ -843,7 +843,7 @@ export const placeBid = createServerFn({ method: 'POST' })
             const maximumCalculation = await calculateMaximumBid(db, room, me);
             if (maximumCalculation.insufficientPool) return { ok: false, error: 'There are not enough eligible players left to complete the mandatory squad.', insufficientPool: true };
             cap = maximumCalculation.amount;
-            const increment = Math.max(1, Number(room.base_bid_increment || 5));
+            const increment = getConfiguredBidIncrement(room.base_bid_increment);
             const currentBid = Number(room.current_high_bid || 0);
             const basePrice = Number(room.current_lot_base || 0);
             const minimum = getNextMinimumBid(currentBid, basePrice, increment);
