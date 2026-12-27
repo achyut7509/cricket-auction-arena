@@ -8,8 +8,15 @@ export const entityCall = createServerFn({method:'POST'}).validator(z.object({en
   const store=entityStore().entities; const target=store[data.entity]; if(!target) throw new Error('Unknown data entity');
   const write=['create','update','delete','deleteMany','bulkCreate','bulkUpdate'];
   const publicRead=['PlayerMaster'];
-  if(write.includes(data.action) && user?.role!=='admin') throw Object.assign(new Error('Administrator access required'),{status:403});
-  if(!user && !publicRead.includes(data.entity)) throw Object.assign(new Error('Sign in required'),{status:401});
+  if (data.entity === 'User') {
+    throw Object.assign(new Error('User records can only be changed through the authentication service.'), { status: 403 });
+  }
+  if (write.includes(data.action) && !['admin','host'].includes(user?.role)) {
+    throw Object.assign(new Error('Host or administrator access required.'), { status:403 });
+  }
+  if (!user && !publicRead.includes(data.entity)) {
+    throw Object.assign(new Error('Sign in required'), { status:401 });
+  }
   if(typeof target[data.action]!=='function') throw new Error('Unsupported database operation');
   return await target[data.action](...data.args);
 });

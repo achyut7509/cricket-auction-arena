@@ -56,70 +56,242 @@ export function entityStore() {
 }
 
 export async function getCurrentUser(request) {
-  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') || request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];
-  if (!token) return null;
-  const row = await db().prepare('SELECT u.id,u.email,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha256(decodeURIComponent(token)),Date.now()).first();
-  return row ? {id:row.id,email:row.email,full_name:row.display_name,role:row.role} : null;
-}
-export async function sha256(value) { const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
-export async function createSession(userId) { const token=crypto.randomUUID()+crypto.randomUUID(); await db().prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await sha256(token),userId,Date.now()+30*24*60*60*1000).run(); return token; }
-export async function registerUser(email,password,displayName='') {
-  const normalized=email.trim().toLowerCase();
-  if(!/^\S+@\S+\.\S+$/.test(normalized)) throw new Error('Enter a valid email address');
-  if(normalized===HOST_EMAIL) throw new Error('This email address is reserved');
-  if(password.length<10) throw new Error('Password must contain at least 10 characters');
+  const authorization = request.headers.get('authorization');
+  const cookie = request.headers.get('cookie') || '';
+  const rawToken = authorization?.replace(/^Bearer\s+/i, '')
+    || cookie.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];
+  if (!rawToken) return null;
 
-  const database=db();
-  if(await database.prepare('SELECT id FROM users WHERE email=?').bind(normalized).first()) {
-    throw new Error('This email is already registered. Sign in with that account instead.');
+  let token;
+  try {
+    token = decodeURIComponent(rawToken);
+  } catch {
+    return null;
   }
 
-  const salt=crypto.randomUUID();
-  const hash=await passwordHash(password,salt);
-  const id=crypto.randomUUID();
-  const token=crypto.randomUUID()+crypto.randomUUID();
-  const user={id,email:normalized,full_name:displayName||normalized.split('@')[0],role:'user'};
+  const row = await db().prepare(`
+    SELECT u.id, u.username, u.email, u.display_name, u.role
+    FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ? AND s.expires_at > ?
+    LIMIT 1
+  `).bind(await sha256(token), Date.now()).first();
+
+  return row ? {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    full_name: row.display_name,
+    role: row.role
+  } : null;
+}
+
+export async function sha256(value) {
+  const bytes = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(value)
+  );
+  return [...new Uint8Array(bytes)]
+    .map((x) => x.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function createSession(userId) {
+  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`;
+  const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+
+  await db().prepare(`
+    INSERT INTO sessions (token_hash, user_id, expires_at)
+    VALUES (?, ?, ?)
+  `).bind(await sha256(token), userId, expiresAt).run();
+
+  return token;
+}
+
+function normalizeIdentifier(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+export async function registerUser(email, password, displayName = '') {
+  const normalizedEmail = normalizeIdentifier(email);
+  if (!/^\S+@\S+\.\S+$/.test(normalizedEmail)) {
+    throw new Error('Enter a valid email address.');
+  }
+  if (normalizedEmail === HOST_EMAIL || normalizedEmail === HOST_USERNAME) {
+    throw new Error('This email address is reserved.');
+  }
+  if (typeof password !== 'string' || password.length < 10) {
+    throw new Error('Password must contain at least 10 characters.');
+  }
+
+  const database = db();
+  const existing = await database.prepare(`
+    SELECT id FROM users
+    WHERE lower(email) = ? OR lower(username) = ?
+    LIMIT 1
+  `).bind(normalizedEmail, normalizedEmail).first();
+
+  if (existing) {
+    throw new Error('This email or username is already registered. Sign in instead.');
+  }
+
+  const id = crypto.randomUUID();
+  const username = normalizedEmail;
+  const name = String(displayName || normalizedEmail.split('@')[0]).trim().slice(0, 100);
+  const salt = crypto.randomUUID();
+  const hash = await passwordHash(password, salt);
+  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`;
+  const tokenHash = await sha256(token);
+  const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
 
   try {
+    // Create the account and its first session atomically.
     await database.batch([
-      database.prepare('INSERT INTO users(id,email,display_name,role,password_hash,salt,created_at) VALUES(?,?,?,?,?,?,?)')
-        .bind(id,normalized,user.full_name,'user',hash,salt,Date.now()),
-      database.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)')
-        .bind(await sha256(token),id,Date.now()+30*24*60*60*1000),
+      database.prepare(`
+        INSERT INTO users
+          (id, username, email, display_name, role, password_hash, salt, created_at)
+        VALUES (?, ?, ?, ?, 'user', ?, ?, ?)
+      `).bind(id, username, normalizedEmail, name, hash, salt, Date.now()),
+      database.prepare(`
+        INSERT INTO sessions (token_hash, user_id, expires_at)
+        VALUES (?, ?, ?)
+      `).bind(tokenHash, id, expiresAt)
     ]);
-  } catch(error) {
-    const message=error instanceof Error ? error.message : String(error);
-    if(/UNIQUE constraint failed:\s*users\.email/i.test(message)) {
-      throw new Error('This email is already registered. Sign in with that account instead.');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/UNIQUE constraint failed:\s*users\.(email|username)/i.test(message)) {
+      throw new Error('This email or username is already registered. Sign in instead.');
     }
     throw error;
   }
 
-  return {user,token};
+  return {
+    user: { id, username, email: normalizedEmail, full_name: name, role: 'user' },
+    token
+  };
 }
-export async function loginUser(identifier,password) {
-  const normalized=identifier.trim().toLowerCase();
-  let u;
-  if(normalized===HOST_USERNAME) {
-    const findHost=()=>db().prepare('SELECT * FROM users WHERE email=?').bind(HOST_EMAIL).first();
-    u=await findHost();
-    if(!u && password===HOST_PASSWORD) {
-      const salt=crypto.randomUUID();
-      const hash=await passwordHash(HOST_PASSWORD,salt);
-      try {
-        await db().prepare('INSERT INTO users(id,email,display_name,role,password_hash,salt,created_at) VALUES(?,?,?,?,?,?,?)').bind(crypto.randomUUID(),HOST_EMAIL,'Host','host',hash,salt,Date.now()).run();
-      } catch(error) {
-        u=await findHost();
-        if(!u) throw error;
-      }
-      if(!u) u=await findHost();
-    }
-    if(!u || u.role!=='host' || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
-  } else {
-    u=await db().prepare('SELECT * FROM users WHERE email=?').bind(normalized).first();
-    if(!u || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
+
+export async function loginUser(identifier, password) {
+  const normalized = normalizeIdentifier(identifier);
+  if (!normalized || typeof password !== 'string' || !password) {
+    throw new Error('Enter your username/email and password.');
   }
-  return {user:{id:u.id,email:u.email,full_name:u.display_name,role:u.role},token:await createSession(u.id)};
+
+  const database = db();
+  let user = await database.prepare(`
+    SELECT * FROM users
+    WHERE lower(username) = ? OR lower(email) = ?
+    LIMIT 1
+  `).bind(normalized, normalized).first();
+
+  // Initialize the configured host account on its first valid login.
+  if (!user && normalized === HOST_USERNAME && password === HOST_PASSWORD) {
+    const id = crypto.randomUUID();
+    const salt = crypto.randomUUID();
+    const hash = await passwordHash(HOST_PASSWORD, salt);
+
+    try {
+      await database.prepare(`
+        INSERT INTO users
+          (id, username, email, display_name, role, password_hash, salt, created_at)
+        VALUES (?, ?, ?, 'Host', 'host', ?, ?, ?)
+      `).bind(id, HOST_USERNAME, HOST_EMAIL, hash, salt, Date.now()).run();
+    } catch (error) {
+      // Another simultaneous first login may have created the host already.
+      user = await database.prepare(`
+        SELECT * FROM users
+        WHERE lower(username) = ? OR lower(email) = ?
+        LIMIT 1
+      `).bind(HOST_USERNAME, HOST_EMAIL).first();
+      if (!user) throw error;
+    }
+
+    if (!user) {
+      user = await database.prepare(`
+        SELECT * FROM users
+        WHERE lower(username) = ? OR lower(email) = ?
+        LIMIT 1
+      `).bind(HOST_USERNAME, HOST_EMAIL).first();
+    }
+  }
+
+  if (!user) {
+    throw new Error('Incorrect username/email or password.');
+  }
+
+  // Never accept a plaintext password_hash. Upgrade a legacy plaintext host
+  // value only when it exactly matches the configured bootstrap password.
+  let validPassword = false;
+  if (user.password_hash === password && user.role === 'host'
+      && normalized === HOST_USERNAME && password === HOST_PASSWORD) {
+    validPassword = true;
+    const salt = crypto.randomUUID();
+    const hash = await passwordHash(password, salt);
+    await database.prepare(`
+      UPDATE users SET password_hash = ?, salt = ?, username = ?
+      WHERE id = ?
+    `).bind(hash, salt, HOST_USERNAME, user.id).run();
+    user = { ...user, password_hash: hash, salt, username: HOST_USERNAME };
+  } else if (user.salt && user.password_hash) {
+    validPassword = (await passwordHash(password, user.salt)) === user.password_hash;
+  }
+
+  if (!validPassword) {
+    throw new Error('Incorrect username/email or password.');
+  }
+
+  // Ensure a legacy host record is represented by the configured host identity.
+  if (normalized === HOST_USERNAME && user.role !== 'host') {
+    throw new Error('The configured host username is assigned to a non-host account. Correct the account role before signing in.');
+  }
+
+  const token = await createSession(user.id);
+  return {
+    user: {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      full_name: user.display_name,
+      role: user.role
+    },
+    token
+  };
 }
-async function passwordHash(password,salt) { const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']); const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:PASSWORD_HASH_ITERATIONS,hash:'SHA-256'},material,256); return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
-export async function revokeSession(request) { const token=request.headers.get('authorization')?.replace(/^Bearer\s+/i,'')||request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1]; if(token) await db().prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256(decodeURIComponent(token))).run(); }
+
+async function passwordHash(password, salt) {
+  const material = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits({
+    name: 'PBKDF2',
+    salt: new TextEncoder().encode(salt),
+    iterations: PASSWORD_HASH_ITERATIONS,
+    hash: 'SHA-256'
+  }, material, 256);
+
+  return [...new Uint8Array(bits)]
+    .map((x) => x.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function revokeSession(request) {
+  const authorization = request.headers.get('authorization');
+  const cookie = request.headers.get('cookie') || '';
+  const rawToken = authorization?.replace(/^Bearer\s+/i, '')
+    || cookie.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];
+  if (!rawToken) return;
+
+  let token;
+  try {
+    token = decodeURIComponent(rawToken);
+  } catch {
+    return;
+  }
+
+  await db().prepare('DELETE FROM sessions WHERE token_hash = ?')
+    .bind(await sha256(token)).run();
+}
