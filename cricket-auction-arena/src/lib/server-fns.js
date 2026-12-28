@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { getNextMinimumBid, getBidIncrementValidation, isFinalRequiredSlot, normalizeCustomBid, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
+import { getNextMinimumBid, getBidIncrementValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
 import { publishRoomUpdate } from "@/lib/db.server";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
@@ -52,7 +52,7 @@ function publicRoomState(room) {
         "current_lot_name", "current_lot_base", "current_high_bid", "current_high_bidder_id",
         "current_high_bidder_name", "bid_count", "lot_ends_at", "hold_ends_at", "paused_remaining",
         "auction_version", "lot_seq", "sold_count", "unsold_count", "pool_size", "event_sequence",
-        "last_bid_extended_at", "timer_extension_count", "base_bid_increment", "minimum_custom_bid_increment", "bid_increment", "lot_started_at", "timer_state", "recent_bids",
+        "last_bid_extended_at", "timer_extension_count", "base_bid_increment", "minimum_custom_bid_increment", "bid_increment", "custom_bidding_enabled", "lot_started_at", "timer_state", "recent_bids",
         "unsold_round_started", "last_sold_name", "last_sold_price", "last_sold_to",
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
@@ -898,11 +898,27 @@ export const placeBid = createServerFn({ method: 'POST' })
                 if (data.customBid && !room.custom_bidding_enabled) return { ok: false, error: 'Custom bidding is disabled for this auction.' };
                 // Quick-card clicks are exact bids: never silently round or promote a stale amount.
                 // Only the explicit custom-bid path may normalize a typed value upward.
-                acceptedAmount = data.customBid
-                    ? normalizeCustomBid(Math.max(acceptedAmount, minimum), currentBid, basePrice, increment)
-                    : Number(data.amount);
+                // Custom bids are validated exactly as entered. Never round an
+                // invalid amount upward: the participant must explicitly submit
+                // a legal amount based on the latest accepted bid.
+                acceptedAmount = Number(data.amount);
                 const validation = getBidIncrementValidation(acceptedAmount, currentBid, basePrice, increment);
                 if (!validation.valid) {
+                    console.warn("auction_bid_rejected", {
+                        roomId: room.id,
+                        playerId: room.current_lot_key,
+                        teamId: me.id,
+                        currentHighestBid: currentBid,
+                        basePrice,
+                        submittedBid: acceptedAmount,
+                        configuredIncrement: increment,
+                        referenceAmount: validation.reference,
+                        difference: Number((acceptedAmount - validation.reference).toFixed(2)),
+                        currency: "INR whole rupees; validator converts to integer paise",
+                        reason: validation.reason,
+                        serverTimestamp: now,
+                        remainingTimerMs: Number(room.lot_ends_at || 0) - now,
+                    });
                     // A card can be stale even when its amount is above the new
                     // minimum but no longer lies on the new increment ladder.
                     // Distinguish that race from a genuinely malformed custom bid.
@@ -916,6 +932,8 @@ export const placeBid = createServerFn({ method: 'POST' })
                             ? `The auction price changed after these cards were displayed. Current bid is ${currentBid}; latest minimum is ${minimum}. The cards have been refreshed.`
                             : `Bid does not follow the configured increment of ${increment}. The reference amount is ${validation.reference}; valid bids must increase by exact multiples of ${increment}.`,
                         currentBid,
+                        currentBidderId: room.current_high_bidder_id || "",
+                        currentBidderName: room.current_high_bidder_name || "",
                         minimum,
                         correctedAmount: minimum,
                         increment,

@@ -3,7 +3,7 @@ import { CheckCircle2, Clock3, Loader2, Lock, Timer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { getQuickBidCards, getRoomBidIncrement } from "@/lib/bid-rules";
+import { getBidIncrementValidation, getNextMinimumBid, getQuickBidCards, getRoomBidIncrement } from "@/lib/bid-rules";
 
 function newKey() {
     return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -22,6 +22,8 @@ export function BidConsole({
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
     const [amount, setAmount] = useState(nextMin || basePrice || 0);
+    const [customAmount, setCustomAmount] = useState("");
+    const [customError, setCustomError] = useState("");
     const [pendingAmounts, setPendingAmounts] = useState(() => new Set());
     const [localBusy, setLocalBusy] = useState(false);
 
@@ -34,6 +36,10 @@ export function BidConsole({
         [currentBid, basePrice, increment],
     );
     const availableQuickBidCount = quickBidCards.filter((card) => card.amount >= nextMin && card.amount <= maxBid).length;
+    const customMinimum = getNextMinimumBid(currentBid, basePrice, increment);
+    const customValidation = customAmount.trim() && Number.isSafeInteger(Number(customAmount))
+        ? getBidIncrementValidation(Number(customAmount), currentBid, basePrice, increment)
+        : null;
 
     const squadFull = me ? (me.players_count || 0) >= room.squad_size : false;
     const leading = me && room?.current_high_bidder_id === me.id;
@@ -49,7 +55,7 @@ export function BidConsole({
         if (disabled || pendingAmounts.has(bidAmount)) return;
         setPendingAmounts((current) => new Set(current).add(bidAmount));
         try {
-            await onBid(bidAmount, newKey(), allIn, customBid, currentBid);
+            return await onBid(bidAmount, newKey(), allIn, customBid, currentBid);
         } finally {
             setPendingAmounts((current) => {
                 const next = new Set(current);
@@ -57,6 +63,26 @@ export function BidConsole({
                 return next;
             });
         }
+    };
+
+    const submitCustomBid = async () => {
+        const entered = Number(customAmount);
+        if (!Number.isSafeInteger(entered) || entered <= 0) {
+            setCustomError("Enter a positive whole-rupee amount.");
+            return;
+        }
+        const validation = getBidIncrementValidation(entered, currentBid, basePrice, increment);
+        if (!validation.valid) {
+            setCustomError(`Enter ${formatInr(validation.minimum)} or a higher amount in exact ${formatInr(increment)} increments from ${formatInr(validation.reference)}.`);
+            return;
+        }
+        if (entered > maxBid) {
+            setCustomError(`Your maximum affordable bid is ${formatInr(maxBid)}.`);
+            return;
+        }
+        setCustomError("");
+        const result = await submitAmount(entered, false, true);
+        if (result?.ok) setCustomAmount("");
     };
 
     const submitSealed = async () => {
@@ -125,6 +151,41 @@ export function BidConsole({
                     );
                 })}
             </div>
+            {room?.custom_bidding_enabled !== false ? (
+                <div className="mt-3 rounded-xl border border-border/70 bg-card/70 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label htmlFor="custom-auction-bid" className="text-xs font-semibold uppercase tracking-wider text-foreground">Custom Bid</label>
+                        <span className="text-[11px] text-muted-foreground">Minimum valid: {formatInr(customMinimum)}</span>
+                    </div>
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                        <Input
+                            id="custom-auction-bid"
+                            type="number"
+                            inputMode="numeric"
+                            min={customMinimum}
+                            step="1"
+                            value={customAmount}
+                            onChange={(event) => { setCustomAmount(event.target.value); setCustomError(""); }}
+                            placeholder={`Enter ${formatInr(customMinimum)} or more`}
+                            disabled={disabled || !!busy || pendingAmounts.size > 0}
+                            className="h-11 min-w-0 flex-1 font-mono text-base"
+                            aria-describedby="custom-bid-help custom-bid-error"
+                        />
+                        <Button
+                            type="button"
+                            className="h-11 sm:min-w-36"
+                            disabled={disabled || !!busy || pendingAmounts.size > 0 || !customAmount.trim()}
+                            onClick={submitCustomBid}
+                        >
+                            {pendingAmounts.has(Number(customAmount)) ? <Loader2 className="h-4 w-4 animate-spin" /> : "Submit Custom Bid"}
+                        </Button>
+                    </div>
+                    <p id="custom-bid-help" className="mt-1.5 text-[10.5px] text-muted-foreground">You may jump multiple increments. Amounts must increase from the latest accepted bid in exact {formatInr(increment)} steps.</p>
+                    {customError ? <p id="custom-bid-error" role="alert" className="mt-1.5 text-[11px] text-destructive">{customError}</p> : null}
+                    {!customError && customValidation && !customValidation.valid ? <p className="mt-1.5 text-[11px] text-destructive">Invalid amount. Minimum valid bid is {formatInr(customValidation.minimum)}; use exact increments of {formatInr(increment)}.</p> : null}
+                    {!customError && customValidation?.valid ? <p className="mt-1.5 text-[11px] text-primary">Valid custom bid amount.</p> : null}
+                </div>
+            ) : null}
             {isSpectator ? <p className="mt-2 text-[10.5px] text-muted-foreground">Spectator view — bid cards update after each accepted bid.</p> : null}
             {!availableQuickBidCount && !isSpectator ? <p className="mt-2 text-[11px] text-muted-foreground">No quick-bid amount is within your remaining purse.</p> : null}
             <p className="mt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Configured increment: {formatInr(increment)} · amounts refresh after server acceptance</p>

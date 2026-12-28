@@ -126,19 +126,6 @@ export function getQuickBidCards(currentBid, basePrice, configuredIncrement = 5)
     }));
 }
 
-/** Round a typed custom amount upward to the next legal increment. */
-export function normalizeCustomBid(amount, currentBid, basePrice, configuredIncrement = 5) {
-    const currentUnits = toCurrencyUnits(currentBid || 0);
-    const baseUnits = toCurrencyUnits(basePrice || 0);
-    const incrementUnits = positiveIncrementUnits(configuredIncrement);
-    const referenceUnits = currentUnits > 0 ? currentUnits : baseUnits;
-    const minimumUnits = currentUnits > 0 ? referenceUnits + incrementUnits : referenceUnits;
-    const amountUnits = toCurrencyUnits(amount);
-    if (!Number.isSafeInteger(amountUnits) || amountUnits <= minimumUnits) return fromCurrencyUnits(minimumUnits);
-    const steps = Math.ceil((amountUnits - referenceUnits) / incrementUnits);
-    return fromCurrencyUnits(referenceUnits + Math.max(1, steps) * incrementUnits);
-}
-
 /** All-In is restricted to the final slot needed to satisfy the minimum squad. */
 export function isFinalRequiredSlot(minSquadSize, playersCount) {
     return Math.max(0, Number(minSquadSize || 0) - Number(playersCount || 0)) === 1;

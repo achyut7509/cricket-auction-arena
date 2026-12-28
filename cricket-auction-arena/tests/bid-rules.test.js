@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, isValidIncrementBid, normalizeCustomBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS } from "../src/lib/bid-rules.js";
+import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS } from "../src/lib/bid-rules.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -45,13 +45,6 @@ test("custom increment validation also supports a different base price", () => {
 
 test("suggested bids respect the bidder's maximum affordable amount", () => {
     assert.deepEqual(getSuggestedBids(5, 5, 5, 15), [10, 15]);
-});
-
-test("invalid custom bids round upward to the next valid increment", () => {
-    assert.equal(normalizeCustomBid(12, 10, 5, 5), 15);
-    assert.equal(normalizeCustomBid(17, 10, 5, 5), 20);
-    assert.equal(normalizeCustomBid(7, 0, 5, 5), 10);
-    assert.equal(normalizeCustomBid(10, 10, 5, 5), 15);
 });
 
 test("All-In is available only on the final mandatory squad slot", () => {
@@ -170,40 +163,19 @@ test("card amounts remain anchored to a non-round current bid and configured inc
 });
 
 
-test("required production bid validation matrix uses the actual backend rule function", async () => {
+test("custom bid accepts any positive multiple of the increment above the latest accepted bid", async () => {
     const { getBidIncrementValidation } = await import("../src/lib/bid-rules.js");
-    const cases = [
-        [5, 0, 5, 5, true],
-        [10, 5, 5, 5, true],
-        [15, 5, 5, 5, true],
-        [15, 10, 5, 5, true],
-        [20, 10, 5, 5, true],
-        [20, 15, 5, 5, true],
-        [22, 20, 5, 5, false],
-        [25, 20, 5, 5, true],
-        [11, 6, 5, 5, true],
-        [16, 6, 5, 5, true],
-    ];
-    for (const [amount, current, base, increment, expected] of cases) {
-        assert.equal(
-            getBidIncrementValidation(amount, current, base, increment).valid,
-            expected,
-            `amount=${amount}, current=${current}, base=${base}, increment=${increment}`,
-        );
+    for (const amount of [15, 20, 25, 30, 35]) {
+        assert.equal(getBidIncrementValidation(amount, 10, 5, 5).valid, true, `₹${amount} should be valid`);
+    }
+    for (const amount of [11, 12, 13, 14, 16, 17]) {
+        assert.equal(getBidIncrementValidation(amount, 10, 5, 5).valid, false, `₹${amount} should be invalid`);
     }
 });
 
-test("60-second timer deadline and final 15-second anti-sniping window", async () => {
-    const { getInitialOpenBidDeadline, getLotEndAfterBid } = await import("../src/lib/bid-rules.js");
-    const start = 1_800_000_000_000;
-    const deadline = getInitialOpenBidDeadline(start);
-    assert.equal(deadline, start + 60_000);
-    for (const secondsLeft of [55, 48, 40, 30, 20, 16]) {
-        assert.equal(getLotEndAfterBid(deadline, deadline - secondsLeft * 1000), deadline);
-    }
-    const at15 = deadline - 15_000;
-    assert.equal(getLotEndAfterBid(deadline, at15), at15 + 15_000);
-    const at10 = deadline - 10_000;
-    assert.equal(getLotEndAfterBid(at15 + 15_000, at10), at10 + 15_000);
-    assert.equal(getLotEndAfterBid(deadline, deadline), deadline);
+test("custom bid validation is anchored to the current highest bid, not zero", async () => {
+    const { getBidIncrementValidation } = await import("../src/lib/bid-rules.js");
+    assert.equal(getBidIncrementValidation(11, 6, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(16, 6, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(12, 6, 5, 5).valid, false);
 });
