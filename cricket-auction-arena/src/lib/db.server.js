@@ -162,14 +162,14 @@ export function entityStore(database = null) {
         const storedDeadline = Number(old.lot_ends_at || 0);
         const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
         const remainingAtAcceptance = previousDeadline - acceptanceNow;
-        const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance <= 15_000;
+        const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance < 15_000;
         const merged = {
           ...old,
           ...patch,
           // The D1 transaction owns the authoritative extension decision. A bid
           // above 15s preserves the original deadline; a valid bid in the final
-          // 15 seconds moves the deadline to acceptance time + 15 seconds.
-          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
+          // strictly below 15 seconds adds exactly 15 seconds to the existing deadline.
+          lot_ends_at: extendFinalWindow ? previousDeadline + 15_000 : previousDeadline,
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
           lot_seq: Number(expectedLotSeq) + 1,
@@ -186,7 +186,7 @@ export function entityStore(database = null) {
             AND COALESCE(CAST(json_extract(data, '$.auction_version') AS INTEGER),0)=?
             AND json_extract(data, '$.status')='AUCTION_LIVE'
             AND json_extract(data, '$.current_lot_status')='live'
-            AND COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)>?
+            AND CASE WHEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)<1000000000000 THEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)*1000 ELSE COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0) END>?
             AND NOT EXISTS (
               SELECT 1 FROM entity_auctionbid b
               WHERE json_extract(b.data, '$.room_id')=?
@@ -225,6 +225,39 @@ export function entityStore(database = null) {
         const roomChanges = Number(results?.[0]?.meta?.changes || 0);
         const bidChanges = Number(results?.[1]?.meta?.changes || 0);
         if (roomChanges !== 1 || bidChanges !== 1) return null;
+        return { id: String(roomId), ...merged, created_date: old.created_date, updated_date: nowIso };
+      },
+      async atomicStartBidderHold(roomId, expectedLotSeq, expectedAuctionVersion, patch) {
+        if (name !== 'AuctionRoom') throw new Error('Atomic bidder holds are only available on AuctionRoom');
+        await ensureEntityTable(D, 'entity_auctionroom');
+        const old = await this.get(roomId);
+        if (!old) return null;
+        const now = Date.now();
+        const rawDeadline = Number(old.lot_ends_at || 0);
+        const deadline = rawDeadline > 0 && rawDeadline < 1_000_000_000_000 ? rawDeadline * 1000 : rawDeadline;
+        const merged = {
+          ...old,
+          ...patch,
+          lot_seq: Number(expectedLotSeq) + 1,
+          auction_version: Number(expectedAuctionVersion || 0) + 1,
+        };
+        delete merged.id; delete merged.created_date;
+        const nowIso = new Date(now).toISOString();
+        const result = await D.prepare(`UPDATE entity_auctionroom SET data=?,updated_date=?
+          WHERE id=?
+            AND COALESCE(CAST(json_extract(data, '$.lot_seq') AS INTEGER),0)=?
+            AND COALESCE(CAST(json_extract(data, '$.auction_version') AS INTEGER),0)=?
+            AND json_extract(data, '$.status')='AUCTION_LIVE'
+            AND json_extract(data, '$.current_lot_status') IN ('live','sealed')
+            AND CASE WHEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)<1000000000000
+              THEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)*1000
+              ELSE COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0) END>?
+            AND COALESCE(CAST(json_extract(data, '$.hold_ends_at') AS INTEGER),0)<=0
+            AND COALESCE(CAST(json_extract(data, '$.lot_holds_used') AS INTEGER),0)
+              < COALESCE(CAST(json_extract(data, '$.bidder_hold_count') AS INTEGER),0)`)
+          .bind(json(merged), nowIso, String(roomId), Number(expectedLotSeq) || 0,
+            Number(expectedAuctionVersion) || 0, now).run();
+        if (Number(result?.meta?.changes || 0) !== 1) return null;
         return { id: String(roomId), ...merged, created_date: old.created_date, updated_date: nowIso };
       },
       async delete(id) { await ensureEntityTable(D, table); await D.prepare(`DELETE FROM ${table} WHERE id=?`).bind(String(id)).run(); return {id}; },

@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { Activity, ArrowRight, Coins, Gavel, Plus, Trophy, Users } from "lucide-react";
+import { Activity, ArrowRight, Gavel, Plus, Trophy } from "lucide-react";
 import { getMyDashboard } from "@/lib/server-fns";
 import { PageHeader, StatTile, EmptyState, SectionCard } from "@/components/common/Kit";
 import { StatusPill, Credits } from "@/components/common/Badges";
@@ -18,12 +18,13 @@ function DashboardPage() {
     const [data, setData] = useState(null);
     const [error, setError] = useState("");
     const [clockNow, setClockNow] = useState(() => Date.now());
+    const [serverOffset, setServerOffset] = useState(0);
     const hasLoaded = useRef(false);
 
     useEffect(() => {
         let alive = true;
         const refresh = () => load()
-            .then((res) => { if (alive) { hasLoaded.current = true; setData(res); setError(""); } })
+            .then((res) => { if (alive) { hasLoaded.current = true; setData(res); if (res.serverNow) setServerOffset(Number(res.serverNow) - Date.now()); setError(""); } })
             .catch((e) => { if (alive && !hasLoaded.current) setError(e.message || "Could not load your dashboard."); });
         refresh();
         const interval = setInterval(refresh, 5000);
@@ -31,9 +32,9 @@ function DashboardPage() {
     }, [load]);
 
     useEffect(() => {
-        const clock = setInterval(() => setClockNow(Date.now()), 1000);
+        const clock = setInterval(() => setClockNow(Date.now() + serverOffset), 1000);
         return () => clearInterval(clock);
-    }, []);
+    }, [serverOffset]);
 
     if (error) {
         return <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-5 text-sm text-destructive">{error}</div>;
@@ -47,7 +48,7 @@ function DashboardPage() {
             <PageHeader
                 eyebrow="Your arena"
                 title="Dashboard"
-                description="Every room you host or bid in, with the squads and match record that came out of it."
+                description="Track completed auctions and monitor live bidding, team spending and player activity."
                 actions={
                     <>
                         <Button asChild variant="outline" size="sm"><Link to="/join">Join with code</Link></Button>
@@ -56,24 +57,21 @@ function DashboardPage() {
                 }
             />
 
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-2">
                 {stats ? (
                     <>
-                        <StatTile label="Auctions" value={stats.auctions} icon={Gavel} />
-                        <StatTile label="Active rooms" value={stats.active} icon={Activity} accent />
-                        <StatTile label="Matches" value={stats.matches} icon={Trophy} />
-                        <StatTile label="Won / lost" value={`${stats.wins} / ${stats.losses}`} icon={Trophy} />
-                        <StatTile label="Purse spent" value={<Credits value={stats.purseSpent} />} icon={Coins} />
+                        <StatTile label="Completed auctions" value={stats.completed} icon={Trophy} />
+                        <StatTile label="Your live auctions" value={stats.live} icon={Activity} accent />
                     </>
                 ) : (
-                    Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[86px] rounded-xl" />)
+                    Array.from({ length: 2 }).map((_, i) => <Skeleton key={i} className="h-[86px] rounded-xl" />)
                 )}
             </div>
 
-            {(rooms.filter((room) => room.live)).length > 0 ? (
-                <SectionCard title="Live auction monitor" subtitle="Live room state refreshes automatically every 5 seconds" bodyClassName="p-0">
+            {(rooms.filter((room) => room.live && room.isMyParticipation)).length > 0 ? (
+                <SectionCard title="Your live auction information" subtitle="Each auction is shown independently; data refreshes automatically every 5 seconds" bodyClassName="p-0">
                     <div className="divide-y divide-border/60">
-                        {rooms.filter((room) => room.live).map((room) => (
+                        {rooms.filter((room) => room.live && room.isMyParticipation).map((room) => (
                             <div key={`live-${room.id}`} className="p-4">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="min-w-0">
@@ -81,16 +79,23 @@ function DashboardPage() {
                                             <p className="truncate font-heading text-sm font-semibold">{room.name}</p>
                                             <StatusPill status={room.status} />
                                         </div>
-                                        <p className="mt-1 text-[11px] text-muted-foreground">{room.current_lot_name ? `On block: ${room.current_lot_name}` : "Waiting for the next player"} · {room.live_team_count} teams · code {room.room_code}</p>
+                                        <p className="mt-1 text-[11px] text-muted-foreground">Tournament: {room.tournament_name || room.tournament || "Not specified"} · {room.live_team_count} participating teams · code {room.room_code}</p>
                                     </div>
                                     <Button asChild size="sm" variant="outline"><Link to="/room/$code" params={{ code: room.room_code }}>Open live room <ArrowRight className="ml-1 h-3.5 w-3.5" /></Link></Button>
                                 </div>
-                                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
-                                    <LiveMetric label="Current bid" value={<Credits value={room.current_high_bid || room.current_lot_base || 0} />} />
-                                    <LiveMetric label="Leading team" value={room.current_high_bidder_name || "—"} />
-                                    <LiveMetric label="Time left" value={room.status === "AUCTION_PAUSED" || room.status === "AUCTION_HELD" ? "Paused" : room.lot_ends_at ? `${Math.max(0, Math.ceil(((Number(room.lot_ends_at) < 1_000_000_000_000 ? Number(room.lot_ends_at) * 1000 : Number(room.lot_ends_at)) - clockNow) / 1000))}s` : "Waiting"} />
-                                    <LiveMetric label="Total spent" value={<Credits value={room.live_total_spent} />} />
-                                    <LiveMetric label="Players sold" value={`${room.sold_count || 0} / ${room.pool_size || 0}`} />
+                                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+                                    <LiveMetric label="Auction status" value={room.status === "AUCTION_LIVE" ? "LIVE" : room.status === "AUCTION_HELD" ? "ON HOLD" : "PAUSED"} />
+                                    <LiveMetric label="Current player" value={room.current_lot_name || "Waiting for next player"} />
+                                    <LiveMetric label="Current highest bid" value={<Credits value={room.current_high_bid || room.current_lot_base || 0} />} />
+                                    <LiveMetric label="Highest bidder / team" value={room.current_high_bidder_name || "—"} />
+                                    <LiveMetric label="Your team" value={room.me?.team_name || room.me?.display_name || "—"} />
+                                    <LiveMetric label="Your remaining purse" value={<Credits value={room.me?.purse_remaining ?? 0} />} />
+                                    <LiveMetric label="Your total purse" value={<Credits value={room.me?.purse_total ?? room.purse_limit ?? 0} />} />
+                                    <LiveMetric label="Your purse spent" value={<Credits value={room.me?.purse_spent ?? 0} />} />
+                                    <LiveMetric label="Players purchased" value={room.me?.players_count ?? 0} />
+                                    <LiveMetric label="Remaining squad slots" value={Math.max(0, Number(room.squad_size || 0) - Number(room.me?.players_count || 0))} />
+                                    <LiveMetric label="Participating teams" value={room.live_team_count} />
+                                    <LiveMetric label="Current auction timer" value={room.status === "AUCTION_HELD" ? `Hold: ${Math.max(0, Math.ceil((Number(room.hold_ends_at || 0) - clockNow) / 1000))}s` : room.status === "AUCTION_PAUSED" ? "Paused" : room.lot_ends_at ? `${Math.max(0, Math.ceil(((Number(room.lot_ends_at) < 1_000_000_000_000 ? Number(room.lot_ends_at) * 1000 : Number(room.lot_ends_at)) - clockNow) / 1000))}s` : "Waiting"} />
                                 </div>
                                 <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                                     {(room.live_teams || []).map((team) => (
@@ -110,7 +115,11 @@ function DashboardPage() {
                         ))}
                     </div>
                 </SectionCard>
-            ) : null}
+            ) : (
+                <SectionCard title="Live auction information">
+                    <EmptyState icon={Activity} title="No live auctions" description="You are not currently participating in an ongoing auction." />
+                </SectionCard>
+            )}
 
             <div className="mt-4 grid gap-4 lg:grid-cols-[1.6fr_1fr]">
                 <SectionCard title="Your auctions" subtitle="Hosted rooms and rooms you have joined" bodyClassName="p-0">
