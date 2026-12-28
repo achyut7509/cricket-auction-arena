@@ -13,7 +13,7 @@ The configured `base_bid_increment` is the single source of truth for the open a
 ## Timer behavior
 
 - The auction creator configures the extension added by a late bid.
-- When 15 seconds or less remain, an accepted bid adds the configured extension to the existing deadline.
+- When 15 seconds or less remain, an accepted bid sets the deadline to server acceptance time + 15 seconds. Rejected bids do not change the deadline.
 - Earlier bids never shorten the current deadline; the configured reset timer can extend it when needed.
 
 ## Bidder holds

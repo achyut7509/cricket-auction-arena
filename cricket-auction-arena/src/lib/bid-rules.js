@@ -131,17 +131,17 @@ export function isFinalRequiredSlot(minSquadSize, playersCount) {
     return Math.max(0, Number(minSquadSize || 0) - Number(playersCount || 0)) === 1;
 }
 
-/** Keep the original lot deadline unless a valid bid lands in the final window. */
+/** Preserve the server deadline except for an accepted bid in the final window.
+ * The final-window rule is deadline = acceptance time + 15 seconds (not the
+ * previous deadline + 15 seconds). Rejected bids never call this helper.
+ */
 export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thresholdSeconds = 15) {
     const end = Number(currentEndsAt) || 0;
     const serverNow = Number(now) || 0;
     const remaining = end - serverNow;
     const extension = Math.max(0, Number(extensionSeconds) || 0);
-    // Only an accepted bid in the final 15 seconds extends the existing
-    // deadline by 15 seconds. This preserves unused time: 8s remaining becomes
-    // 23s, not 15s. Repeated late bids each add another 15s.
     const thresholdMs = Math.max(0, Number(thresholdSeconds) || 0) * 1000;
     return remaining > 0 && remaining <= thresholdMs && extension > 0
-        ? end + extension * 1000
+        ? serverNow + extension * 1000
         : end;
 }
