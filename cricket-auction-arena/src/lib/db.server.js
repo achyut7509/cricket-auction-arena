@@ -168,8 +168,8 @@ export function entityStore(database = null) {
           ...patch,
           // The D1 transaction owns the authoritative extension decision. A bid
           // above 15s preserves the original deadline; a valid final-window bid
-          // gets exactly 15s from this server-side acceptance attempt.
-          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
+          // adds 15s to the existing deadline (it does not reset to now + 15s).
+          lot_ends_at: extendFinalWindow ? previousDeadline + 15_000 : previousDeadline,
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
           lot_seq: Number(expectedLotSeq) + 1,

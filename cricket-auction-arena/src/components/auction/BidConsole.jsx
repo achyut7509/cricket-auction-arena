@@ -129,7 +129,7 @@ export function BidConsole({
             </div>
 
             {Number(room.timer_extension_count || 0) > 0 ? (
-                <p className="mt-1 text-[10.5px] font-medium text-primary">15-second late-bid timer resets applied: {room.timer_extension_count}</p>
+                <p className="mt-1 text-[10.5px] font-medium text-primary">15-second late-bid extensions applied: {room.timer_extension_count}</p>
             ) : null}
 
             <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Three individual quick bid cards" aria-live="polite">

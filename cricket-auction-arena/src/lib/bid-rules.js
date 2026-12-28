@@ -137,13 +137,11 @@ export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thr
     const serverNow = Number(now) || 0;
     const remaining = end - serverNow;
     const extension = Math.max(0, Number(extensionSeconds) || 0);
-    // A successful bid in the final window resets the clock to exactly 15s
-    // from the server acceptance time. Bids before that window never alter it.
+    // Only an accepted bid in the final 15 seconds extends the existing
+    // deadline by 15 seconds. This preserves unused time: 8s remaining becomes
+    // 23s, not 15s. Repeated late bids each add another 15s.
     const thresholdMs = Math.max(0, Number(thresholdSeconds) || 0) * 1000;
-    // Strictly preserve the original 60s deadline for all bids above 15s.
-    // Only an accepted bid with a positive remaining time inside the final
-    // window may reset the deadline to exactly serverNow + 15s.
     return remaining > 0 && remaining <= thresholdMs && extension > 0
-        ? serverNow + extension * 1000
+        ? end + extension * 1000
         : end;
 }

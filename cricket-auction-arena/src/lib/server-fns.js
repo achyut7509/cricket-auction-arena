@@ -1885,6 +1885,10 @@ export const getMyDashboard = createServerFn({ method: "POST" })
         const rooms = (await Promise.all(roomIds.map((id) => db.entities.AuctionRoom.get(id).catch(() => null))))
             .filter((room) => room && room.deletion_status !== "deleted" && room.status !== "DELETED");
         const byRoom = new Map(mine.map((m) => [m.room_id, m]));
+        const participantPage = roomIds.length
+            ? await db.entities.AuctionParticipant.filter({ room_id: { $in: roomIds } }, { limit: 1000 })
+            : { items: [] };
+        const liveParticipants = participantPage.items || participantPage;
 
         const myParticipantIds = mine.map((m) => m.id);
         const points = myParticipantIds.length
@@ -1906,7 +1910,28 @@ export const getMyDashboard = createServerFn({ method: "POST" })
         return {
             ok: true,
             rooms: rooms
-                .map((r) => ({ ...r, me: byRoom.get(r.id) || null }))
+                .map((r) => {
+                    const teams = liveParticipants
+                        .filter((participant) => participant.room_id === r.id && !participant.is_spectator && participant.participant_role !== "spectator")
+                        .map((participant) => ({
+                            id: participant.id,
+                            team_name: participant.team_name || participant.display_name || "Team",
+                            purse_total: Number(participant.purse_total || r.purse_limit || 0),
+                            purse_spent: Number(participant.purse_spent || 0),
+                            purse_remaining: Number(participant.purse_remaining || 0),
+                            players_count: Number(participant.players_count || 0),
+                            squad_size: Number(r.squad_size || 11),
+                        }))
+                        .sort((a, b) => b.purse_spent - a.purse_spent);
+                    return {
+                        ...r,
+                        me: byRoom.get(r.id) || null,
+                        live: ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(r.status),
+                        live_team_count: teams.length,
+                        live_total_spent: teams.reduce((sum, team) => sum + team.purse_spent, 0),
+                        live_teams: teams,
+                    };
+                })
                 .sort((a, b) => new Date(b.created_date) - new Date(a.created_date)),
             stats: {
                 auctions: rooms.length,

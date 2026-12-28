@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS } from "../src/lib/bid-rules.js";
+import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS } from "../src/lib/bid-rules.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -37,6 +37,14 @@ test("custom bids must follow the exact configured increment", () => {
     assert.equal(isValidIncrementBid(9, 5, 5, 5), false);
 });
 
+test("the displayed next minimum of 10 is accepted when current bid is 5 and increment is 5", () => {
+    const validation = getBidIncrementValidation(10, 5, 5, 5);
+    assert.equal(validation.valid, true);
+    assert.equal(validation.minimum, 10);
+    assert.equal(validation.reference, 5);
+    assert.equal(validation.increment, 5);
+});
+
 test("custom increment validation also supports a different base price", () => {
     assert.equal(isValidIncrementBid(20, 0, 20, 5), true);
     assert.equal(isValidIncrementBid(25, 0, 20, 5), true);
@@ -66,13 +74,14 @@ test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the origin
     }
 });
 
-test("a bid in the final 15 seconds resets the deadline to exactly 15 seconds from server acceptance", () => {
+test("a bid in the final 15 seconds adds 15 seconds to the existing deadline", () => {
     const end = 60_000;
-    assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), 60_000);
-    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 61_000);
-    assert.equal(getLotEndAfterBid(61_000, 51_000, 15, 15), 66_000);
-    assert.equal(getLotEndAfterBid(61_000, 30_000, 15, 15), 61_000);
-    assert.equal(getLotEndAfterBid(61_000, 61_000, 15, 15), 61_000);
+    assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), 75_000, "exactly 15s remaining adds 15s");
+    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 75_000, "14s remaining adds 15s");
+    assert.equal(getLotEndAfterBid(end, 57_000, 15, 15), 75_000, "3s remaining becomes 18s");
+    assert.equal(getLotEndAfterBid(75_000, 60_000, 15, 15), 90_000, "a subsequent late bid adds another 15s");
+    assert.equal(getLotEndAfterBid(75_000, 59_000, 15, 15), 75_000, "more than 15s remaining does not extend");
+    assert.equal(getLotEndAfterBid(75_000, 75_000, 15, 15), 75_000, "expired lot does not extend");
 });
 
 
@@ -89,16 +98,16 @@ test("continuous bidding accepts repeated teams whenever they are no longer cons
     assert.equal(current, 40);
 });
 
-test("timer extension is unchanged by bids above 15 seconds and resets on every accepted final-window bid", () => {
+test("timer extension is unchanged above 15 seconds and adds 15 seconds on every accepted final-window bid", () => {
     const originalDeadline = 60_000;
     assert.equal(getLotEndAfterBid(originalDeadline, 12_000, 15, 15), originalDeadline); // 48s remain
     assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 15, 15), originalDeadline); // 30s remain
     assert.equal(getLotEndAfterBid(originalDeadline, 40_000, 15, 15), originalDeadline); // 20s remain
     assert.equal(getLotEndAfterBid(originalDeadline, 44_000, 15, 15), originalDeadline); // 16s remain
     const firstExtension = getLotEndAfterBid(originalDeadline, 45_000, 15, 15);
-    assert.equal(firstExtension, 60_000);
-    assert.equal(getLotEndAfterBid(firstExtension, 50_000, 15, 15), 65_000);
-    assert.equal(getLotEndAfterBid(65_000, 60_000, 15, 15), 75_000);
+    assert.equal(firstExtension, 75_000);
+    assert.equal(getLotEndAfterBid(firstExtension, 65_000, 15, 15), 90_000);
+    assert.equal(getLotEndAfterBid(90_000, 80_000, 15, 15), 105_000);
 });
 
 test("increment validation is relative to the latest reference, not zero", () => {
