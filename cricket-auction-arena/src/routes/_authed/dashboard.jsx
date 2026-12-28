@@ -57,7 +57,7 @@ function DashboardPage() {
                 }
             />
 
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-2">
+            <div className="mb-4 grid grid-cols-2 gap-3">
                 {stats ? (
                     <>
                         <StatTile label="Completed auctions" value={stats.completed} icon={Trophy} />
@@ -169,7 +169,6 @@ function DashboardPage() {
                         <dl className="space-y-2.5 text-[13px]">
                             <Row label="Players bought" value={stats?.squadsBuilt ?? "—"} />
                             <Row label="Highest purchase" value={stats ? <Credits value={stats.highestPurchase} /> : "—"} />
-                            <Row label="Best team" value={stats?.bestTeam ?? "—"} />
                             <Row label="Most valuable buy" value={stats?.mostValuable ? `${stats.mostValuable.name}` : "—"} />
                         </dl>
                     </SectionCard>

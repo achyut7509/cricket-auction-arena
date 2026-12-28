@@ -137,7 +137,25 @@ export function entityStore(database = null) {
       async filter(query = {}, options = {}) { await ensureEntityTable(D, table); const w=whereSql(query); const sort=String(options.sort||'').trim(); let order='created_date DESC'; if(sort){const desc=sort.startsWith('-');const field=sort.replace(/^-/, '');if(!/^[a-zA-Z_][\w]*$/.test(field))throw new Error('Invalid sort field');const column=field==='created_date'||field==='updated_date'?field:`json_extract(data,'$.${field}')`;order=`${column} ${desc?'DESC':'ASC'}`;} const limit=Math.max(1,Math.min(Number(options.limit)||100,10000)); const offset=Math.max(0,Number(options.offset)||0); const sql=`SELECT * FROM ${table} ${w.sql?`WHERE ${w.sql}`:''} ORDER BY ${order} LIMIT ? OFFSET ?`; const result=await D.prepare(sql).bind(...w.values,limit,offset).all(); return { items:(result.results||[]).map(parse), count:(result.results||[]).length }; },
       async list(options={}) { return (await this.filter({},options)).items; },
       async count(query={}) { await ensureEntityTable(D, table); const w=whereSql(query); const row=await D.prepare(`SELECT COUNT(*) AS n FROM ${table} ${w.sql?`WHERE ${w.sql}`:''}`).bind(...w.values).first(); return row?.n||0; },
-      async update(id, patch) { await ensureEntityTable(D, table); const old=await this.get(id); if(!old) throw new Error(`${name} record not found`); const merged={...old,...patch}; delete merged.id; delete merged.created_date; const now=new Date().toISOString(); await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=?`).bind(json(merged),now,String(id)).run(); return {id,...merged,created_date:old.created_date,updated_date:now}; },
+      // Writes only the patched fields, inside one statement, so it can never
+      // roll back a bid, HOLD or deadline committed by a concurrent request.
+      async update(id, patch) {
+        await ensureEntityTable(D, table);
+        const entries = Object.entries(patch || {}).filter(([key, value]) => key !== 'id' && key !== 'created_date' && value !== undefined);
+        if (entries.some(([key]) => !/^[a-zA-Z_][\w]*$/.test(key))) throw new Error('Invalid update field');
+        let expression = 'data';
+        const values = [];
+        // D1 limits the number of arguments per SQL function, so nest in chunks.
+        for (let i = 0; i < entries.length; i += 12) {
+          const chunk = entries.slice(i, i + 12);
+          expression = `json_set(${expression}, ${chunk.map(([key]) => `'$.${key}', json(?)`).join(', ')})`;
+          values.push(...chunk.map(([, value]) => json(value)));
+        }
+        const result = await D.prepare(`UPDATE ${table} SET data=${expression},updated_date=? WHERE id=?`)
+          .bind(...values, new Date().toISOString(), String(id)).run();
+        if (Number(result?.meta?.changes || 0) !== 1) throw new Error(`${name} record not found`);
+        return this.get(id);
+      },
       // Atomic compare-and-swap: the version check happens inside the D1 UPDATE.
       async compareAndSwap(id, field, expectedValue, patch) {
         await ensureEntityTable(D, table);

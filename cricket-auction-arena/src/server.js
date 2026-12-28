@@ -1,6 +1,6 @@
 import { createStartHandler, defaultStreamHandler } from '@tanstack/react-start/server';
 import { entityStore, getCurrentUser } from './lib/db.server.js';
-import { settleExpiredRoom } from './lib/server-fns.js';
+import { settleExpiredRoom } from './lib/auction-lifecycle.server.js';
 
 // TanStack Start's current API expects a handler option. Passing a callback
 // that returns defaultStreamHandler itself causes SSR to return no Response.
@@ -8,7 +8,7 @@ const handler = createStartHandler({ handler: defaultStreamHandler });
 
 // Bump this identifier for every production repair so the deployed Worker can
 // be distinguished from stale Cloudflare deployments and cached frontend builds.
-export const AUCTION_BUILD_ID = '2026-12-28-dashboard-timer-shared-holds-r4';
+export const AUCTION_BUILD_ID = '2026-12-28-build-fix-timer-holds-r5';
 
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), {
