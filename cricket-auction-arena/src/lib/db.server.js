@@ -1,5 +1,4 @@
 import { env } from 'cloudflare:workers';
-import { getLotEndAfterBid } from './bid-rules.js';
 
 const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','TeamSquad','User'];
 const HOST_USERNAME = 'host@123';
@@ -162,17 +161,15 @@ export function entityStore(database = null) {
         const acceptanceNow = Date.now();
         const storedDeadline = Number(old.lot_ends_at || 0);
         const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
-        // Use the same pure rule exercised by timer unit tests. Only a valid
-        // bid strictly below 15 seconds extends the existing deadline by 15s.
-        const nextDeadline = getLotEndAfterBid(previousDeadline, acceptanceNow, 15, 15);
-        const extendFinalWindow = nextDeadline !== previousDeadline;
+        const remainingAtAcceptance = previousDeadline - acceptanceNow;
+        const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance <= 15_000;
         const merged = {
           ...old,
           ...patch,
           // The D1 transaction owns the authoritative extension decision. A bid
-          // at/above 15s preserves the original deadline; a valid bid strictly
-          // below 15 seconds adds 15 seconds to that existing deadline.
-          lot_ends_at: nextDeadline,
+          // above 15s preserves the original deadline; a valid bid in the final
+          // 15 seconds moves the deadline to acceptance time + 15 seconds.
+          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
           lot_seq: Number(expectedLotSeq) + 1,

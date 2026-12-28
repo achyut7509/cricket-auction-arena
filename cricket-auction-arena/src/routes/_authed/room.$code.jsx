@@ -149,7 +149,7 @@ function RoomPage() {
                     onSealedBid={(amount) => run("sealed", () => sealed({ data: { roomCode: code, amount } }), "Sealed bid locked in")}
                     onPause={() => run("pause", () => pause({ data: { roomCode: code } }), "Auction paused")}
                     onResume={() => run("resume", () => resume({ data: { roomCode: code } }), "Auction resumed")}
-                    onUseHold={() => run("use-hold", () => useHold({ data: { roomCode: code, requestId: crypto.randomUUID() } }), "Auction hold started")}
+                    onUseHold={() => run("use-hold", () => useHold({ data: { roomCode: code } }), "Auction hold started")}
                     onStartUnsold={() => run("unsold-round", () => startUnsold({ data: { roomCode: code } }), "Unsold round started")}
                     onSettle={() => run("settle", () => settle({ data: { roomCode: code } }))}
                     onSkip={(markUnsold) => run("skip", () => skipOrUnsold({ data: { roomCode: code, markUnsold } }), markUnsold ? "Player marked unsold" : "Player skipped")}
