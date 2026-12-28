@@ -168,3 +168,42 @@ test("card amounts remain anchored to a non-round current bid and configured inc
     assert.deepEqual(getQuickBidCards(6, 5, 5).map((card) => card.amount), [11, 16, 21]);
     assert.deepEqual(getQuickBidCards(100, 90, 7).map((card) => card.amount), [107, 114, 121]);
 });
+
+
+test("required production bid validation matrix uses the actual backend rule function", async () => {
+    const { getBidIncrementValidation } = await import("../src/lib/bid-rules.js");
+    const cases = [
+        [5, 0, 5, 5, true],
+        [10, 5, 5, 5, true],
+        [15, 5, 5, 5, true],
+        [15, 10, 5, 5, true],
+        [20, 10, 5, 5, true],
+        [20, 15, 5, 5, true],
+        [22, 20, 5, 5, false],
+        [25, 20, 5, 5, true],
+        [11, 6, 5, 5, true],
+        [16, 6, 5, 5, true],
+    ];
+    for (const [amount, current, base, increment, expected] of cases) {
+        assert.equal(
+            getBidIncrementValidation(amount, current, base, increment).valid,
+            expected,
+            `amount=${amount}, current=${current}, base=${base}, increment=${increment}`,
+        );
+    }
+});
+
+test("60-second timer deadline and final 15-second anti-sniping window", async () => {
+    const { getInitialOpenBidDeadline, getLotEndAfterBid } = await import("../src/lib/bid-rules.js");
+    const start = 1_800_000_000_000;
+    const deadline = getInitialOpenBidDeadline(start);
+    assert.equal(deadline, start + 60_000);
+    for (const secondsLeft of [55, 48, 40, 30, 20, 16]) {
+        assert.equal(getLotEndAfterBid(deadline, deadline - secondsLeft * 1000), deadline);
+    }
+    const at15 = deadline - 15_000;
+    assert.equal(getLotEndAfterBid(deadline, at15), at15 + 15_000);
+    const at10 = deadline - 10_000;
+    assert.equal(getLotEndAfterBid(at15 + 15_000, at10), at10 + 15_000);
+    assert.equal(getLotEndAfterBid(deadline, deadline), deadline);
+});
