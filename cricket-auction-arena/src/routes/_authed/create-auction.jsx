@@ -22,7 +22,7 @@ function CreateAuctionPage() {
     const preview = useServerFn(previewPool);
 
     const [form, setForm] = useState({
-        name: "", tournamentName: "", description: "", teamName: "",
+        name: "", description: "", teamName: "",
         auctionType: "open", visibility: "private",
         purseLimit: 1000, squadSize: 11, minSquadSize: 11, maxSquadSize: 11, reservePlayers: 30, maxBidders: 10,
         bidTimerSeconds: 60, resetTimerSeconds: 10, sealedDurationSeconds: 30,
@@ -30,7 +30,7 @@ function CreateAuctionPage() {
         playerSelection: "all", selectedPlayerIds: [],
         baseBidIncrement: 5, allowedBidMultipliers: [1, 2, 3], allInEnabled: true, countdownExtensionSeconds: 15,
         customBiddingEnabled: true, flexibleCustomBidding: true, minimumCustomBidIncrement: 5,
-        bidderHoldCount: 0, bidderHoldSeconds: 15,
+        bidderHoldCount: 1, bidderHoldSeconds: 15,
     });
     const [players, setPlayers] = useState([]);
     const [available, setAvailable] = useState(null);
@@ -85,7 +85,6 @@ function CreateAuctionPage() {
                 data: {
                     ...form,
                     name: form.name.trim(),
-                    tournamentName: form.tournamentName.trim(),
                     description: form.description.trim(),
                     teamName: form.teamName.trim(),
                     purseLimit: Number(form.purseLimit),
@@ -212,17 +211,20 @@ function CreateAuctionPage() {
                             <Field label="Max bidders"><Input type="number" min={2} max={10} value={form.maxBidders} onChange={(e) => set({ maxBidders: e.target.value })} /></Field>
                             <Field label="Reserve players"><Input type="number" value={form.reservePlayers} onChange={(e) => set({ reservePlayers: e.target.value })} /></Field>
                             <Field label="Minimum player price"><Input type="number" value={form.minPlayerPrice} onChange={(e) => set({ minPlayerPrice: e.target.value })} /></Field>
-                            <Field label={form.auctionType === "open" ? "Initial open-bid timer (seconds)" : "Sealed timer (seconds)"}><Input type="number" min={5} max={120} value={form.bidTimerSeconds} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /><p className="mt-1 text-[10.5px] text-muted-foreground">Applied independently to every player when bidding starts (5 to 120 seconds).</p></Field>
+                            <Field label={form.auctionType === "open" ? "Initial open-bid timer (60 seconds)" : "Sealed timer (seconds)"}><Input type="number" value={form.bidTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /></Field>
                             <Field label="Reset after bid (legacy setting)"><Input type="number" value={form.resetTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /></Field>
                             <Field label="Sealed window (seconds)"><Input type="number" value={form.sealedDurationSeconds} onChange={(e) => set({ sealedDurationSeconds: e.target.value })} /></Field>
                             <Field label="Base bid increment"><Input type="number" min={1} value={form.baseBidIncrement} onChange={(e) => set({ baseBidIncrement: e.target.value })} /></Field>
                             <Field label={form.auctionType === "open" ? "Final-window reset (15 seconds)" : "Final-window reset (seconds)"}>
                                 <Input type="number" min={0} max={120} value={form.countdownExtensionSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ countdownExtensionSeconds: e.target.value })} />
-                                <p className="mt-1 text-[10.5px] text-muted-foreground">Bids above 15 seconds preserve the existing countdown. A valid bid strictly below 15 seconds adds 15 seconds.</p>
+                                <p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, a valid bid at 15 seconds or less resets the timer to exactly 15 seconds.</p>
                             </Field>
-                            <Field label="Maximum bidder holds per player">
-                                <Input type="number" min={0} max={3} value={form.bidderHoldCount} onChange={(e) => set({ bidderHoldCount: e.target.value })} />
-                                <p className="mt-1 text-[10.5px] text-muted-foreground">Shared across all teams for each player: 0 to disable, maximum 3. Each hold pauses bidding for 15 seconds.</p>
+                            <Field label="Bidder holds per team">
+                                <Input type="number" min={0} max={10} value={form.bidderHoldCount} onChange={(e) => set({ bidderHoldCount: e.target.value })} />
+                                <p className="mt-1 text-[10.5px] text-muted-foreground">Set 0 to disable bidder holds.</p>
+                            </Field>
+                            <Field label="Seconds per bidder hold">
+                                <Input type="number" min={5} max={180} value={form.bidderHoldSeconds} onChange={(e) => set({ bidderHoldSeconds: e.target.value })} />
                             </Field>
                             <div className="flex items-end">
                                 <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted-foreground">
