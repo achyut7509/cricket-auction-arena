@@ -1,4 +1,4 @@
-# Correction report: build 2026-12-28-squadbook-timer-holds-r6
+# Correction report: build 2026-12-28-no-recent-activity-r7
 
 ## Root causes
 | Issue | Cause |
@@ -19,7 +19,7 @@
 - Lot lifecycle moved to `auction-lifecycle.server.js`. No new API endpoints.
 
 **Frontend**
-- Dashboard: Completed and Live tiles; per-auction cards with base price, purchased players and squad progress.
+- Dashboard: Recent activity panel and its query removed. Completed and Live tiles; per-auction cards with base price, purchased players and squad progress.
 - Squad Book: one auction at a time (My squad / All teams), on the dashboard and in the room.
 - Create auction: Maximum holds per player is a 0 to 3 list, default 0.
 
@@ -67,7 +67,6 @@ Then open `/api/version`; it must show the build id above. If Cloudflare deploys
 - If the server fails midway through recording a sale, the lot can stay "settling" (existing behaviour).
 - The dashboard refreshes every 2s while you have a live auction, which adds D1 reads.
 - The host can still release a hold early with "Release hold" (existing control).
-- "Recent activity" still lists past events.
 - Lint reports `WebSocketPair` as undefined; it is a Cloudflare built-in.
 
 ## Unrelated functionality

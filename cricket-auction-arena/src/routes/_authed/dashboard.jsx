@@ -208,25 +208,6 @@ function DashboardPage() {
                             )}
                         </SectionCard>
                     </div>
-
-                    <SectionCard title="Recent activity" bodyClassName="p-0">
-                        {!data ? (
-                            <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-9 rounded" />)}</div>
-                        ) : (data.events || []).length === 0 ? (
-                            <p className="px-4 py-6 text-center text-[12.5px] text-muted-foreground">Nothing has happened yet.</p>
-                        ) : (
-                            <ul className="divide-y divide-border/50">
-                                {data.events.map((e) => (
-                                    <li key={e.id} className="px-4 py-2.5">
-                                        <p className="text-[12.5px] leading-snug">{e.message}</p>
-                                        <p className="mt-0.5 text-[10.5px] uppercase tracking-wide text-muted-foreground">
-                                            {new Date(e.created_date).toLocaleString("en-US", { timeZone: "Asia/Calcutta", dateStyle: "medium", timeStyle: "short" })}
-                                        </p>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </SectionCard>
                 </div>
             </div>
         </div>

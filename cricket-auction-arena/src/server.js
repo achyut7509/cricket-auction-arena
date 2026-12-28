@@ -8,7 +8,7 @@ const handler = createStartHandler({ handler: defaultStreamHandler });
 
 // Bump this identifier for every production repair so the deployed Worker can
 // be distinguished from stale Cloudflare deployments and cached frontend builds.
-export const AUCTION_BUILD_ID = '2026-12-28-squadbook-timer-holds-r6';
+export const AUCTION_BUILD_ID = '2026-12-28-no-recent-activity-r7';
 
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), {

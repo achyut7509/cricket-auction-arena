@@ -1675,9 +1675,6 @@ export const getMyDashboard = createServerFn({ method: "POST" })
         // Team rows are only needed for live auctions.
         const liveParticipants = await filterIn(db.entities.AuctionParticipant, "room_id", [...liveRoomIds], {}, { limit: 1000 });
 
-        const events = (await filterIn(db.entities.AuctionEvent, "room_id", roomIds, {}, { sort: "-created_date", limit: 12 }))
-            .sort((x, y) => new Date(y.created_date) - new Date(x.created_date))
-            .slice(0, 12);
         // Purchase spending is derived from persisted purse transactions, not
         // from client state or an aggregate across unrelated rooms.
         const purseTransactions = await filterIn(db.entities.AuctionPurseTransaction, "room_id", [...liveRoomIds], { transaction_type: "purchase" }, { limit: 10000 });
@@ -1749,7 +1746,6 @@ export const getMyDashboard = createServerFn({ method: "POST" })
                 completed: completedAuctionCount,
                 live: rooms.filter((r) => liveRoomStatuses.includes(r.status) && participatedRoomIds.has(r.id)).length,
             },
-            events,
         };
     });
 
