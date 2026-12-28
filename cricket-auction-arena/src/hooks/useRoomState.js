@@ -50,6 +50,7 @@ export function useRoomState(code) {
                         queue: res.queue ?? prev.queue,
                         mySquad: res.mySquad ?? prev.mySquad,
                         events: res.events ?? prev.events,
+                        purchases: res.purchases ?? prev.purchases,
                     }
                     : res;
             });

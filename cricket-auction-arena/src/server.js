@@ -1,6 +1,6 @@
 import { createStartHandler, defaultStreamHandler } from '@tanstack/react-start/server';
 import { entityStore, getCurrentUser } from './lib/db.server.js';
-import { settleExpiredRoom } from './lib/auction-lifecycle.server.js';
+import { publicRoomState, resumeFromHold, settleExpiredRoom } from './lib/auction-lifecycle.server.js';
 
 // TanStack Start's current API expects a handler option. Passing a callback
 // that returns defaultStreamHandler itself causes SSR to return no Response.
@@ -8,26 +8,13 @@ const handler = createStartHandler({ handler: defaultStreamHandler });
 
 // Bump this identifier for every production repair so the deployed Worker can
 // be distinguished from stale Cloudflare deployments and cached frontend builds.
-export const AUCTION_BUILD_ID = '2026-12-28-build-fix-timer-holds-r5';
+export const AUCTION_BUILD_ID = '2026-12-28-squadbook-timer-holds-r6';
 
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), {
         status,
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
     });
-}
-
-function realtimeRoomState(room) {
-    if (!room) return null;
-    const fields = [
-        'id', 'room_code', 'status', 'auction_type', 'current_lot_status', 'current_lot_key',
-        'current_lot_name', 'current_lot_base', 'current_high_bid', 'current_high_bidder_id',
-        'current_high_bidder_name', 'bid_count', 'lot_started_at', 'lot_ends_at', 'timer_state', 'hold_ends_at', 'paused_remaining',
-        'auction_version', 'lot_seq', 'sold_count', 'unsold_count', 'pool_size', 'event_sequence',
-        'last_bid_extended_at', 'timer_extension_count', 'lot_holds_used', 'bidder_hold_count', 'bidder_hold_seconds', 'active_hold_by', 'base_bid_increment', 'minimum_custom_bid_increment', 'bid_increment', 'custom_bidding_enabled', 'unsold_round_started',
-        'last_sold_name', 'last_sold_price', 'last_sold_to',
-    ];
-    return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
 }
 
 export default {
@@ -173,34 +160,11 @@ export class RoomRealtimeDurableObject {
                 await this.state.storage.setAlarm(holdEndsAt);
                 return;
             }
-            const resumed = {
-                ...room,
-                status: 'AUCTION_LIVE',
-                lot_ends_at: now + Math.max(1, Number(room.paused_remaining || 1)),
-                paused_remaining: 0,
-                hold_ends_at: 0,
-                active_hold_by: '',
-                timer_state: 'running',
-                lot_seq: Number(room.lot_seq || 0) + 1,
-                auction_version: Number(room.auction_version || 0) + 1,
-            };
-            const update = await this.env.DB.prepare(`UPDATE entity_auctionroom SET data=?,updated_date=?
-                WHERE id=? AND json_extract(data, '$.status')='AUCTION_HELD'
-                AND COALESCE(CAST(json_extract(data, '$.hold_ends_at') AS INTEGER),0)=?`)
-                .bind(JSON.stringify(resumed), new Date(now).toISOString(), row.id, holdEndsAt).run();
-            if (Number(update?.meta?.changes || 0) !== 1) return;
-            await this.state.storage.setAlarm(resumed.lot_ends_at);
-            const payload = JSON.stringify({
-                type: 'room_changed', refresh: true, serverNow: now,
-                room: {
-                    room_code: roomCode, status: resumed.status, current_lot_status: resumed.current_lot_status,
-                    current_lot_key: resumed.current_lot_key, current_lot_name: resumed.current_lot_name,
-                    current_lot_base: resumed.current_lot_base, current_high_bid: resumed.current_high_bid,
-                    current_high_bidder_id: resumed.current_high_bidder_id, current_high_bidder_name: resumed.current_high_bidder_name,
-                    lot_ends_at: resumed.lot_ends_at, hold_ends_at: 0, paused_remaining: 0,
-                    auction_version: resumed.auction_version, lot_seq: resumed.lot_seq,
-                },
-            });
+            const db = entityStore(this.env.DB).asServiceRole;
+            const resumed = await resumeFromHold(db, { ...room, id: row.id });
+            const latest = resumed || await db.entities.AuctionRoom.get(row.id);
+            if (latest.status === 'AUCTION_LIVE' && Number(latest.lot_ends_at) > 0) await this.state.storage.setAlarm(Number(latest.lot_ends_at));
+            const payload = JSON.stringify({ type: 'room_changed', refresh: true, serverNow: Date.now(), room: publicRoomState(latest) });
             for (const socket of this.state.getWebSockets()) { try { socket.send(payload); } catch { /* socket closed */ } }
             return;
         }
@@ -246,7 +210,7 @@ export class RoomRealtimeDurableObject {
         }
         const event = JSON.stringify({
             type: 'room_changed', refresh: true, serverNow: Date.now(),
-            room: realtimeRoomState(latestRoom),
+            room: publicRoomState(latestRoom),
             settlement: result?.ok ? { soldTo: result.soldTo, price: result.price } : null,
         });
         for (const socket of this.state.getWebSockets()) {

@@ -7,6 +7,7 @@ import { PageHeader, StatTile, EmptyState, SectionCard } from "@/components/comm
 import { StatusPill, Credits } from "@/components/common/Badges";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SquadBook } from "@/components/auction/SquadBook";
 
 export const Route = createFileRoute("/_authed/dashboard")({
     head: () => ({ meta: [{ title: "Dashboard — Cricket Auction Arena" }] }),
@@ -20,6 +21,9 @@ function DashboardPage() {
     const [clockNow, setClockNow] = useState(() => Date.now());
     const [serverOffset, setServerOffset] = useState(0);
     const hasLoaded = useRef(false);
+    const [bookRoomId, setBookRoomId] = useState("");
+    const bookRef = useRef(null);
+    const hasLive = !!data?.stats?.live;
 
     useEffect(() => {
         let alive = true;
@@ -27,12 +31,12 @@ function DashboardPage() {
             .then((res) => { if (alive) { hasLoaded.current = true; setData(res); if (res.serverNow) setServerOffset(Number(res.serverNow) - Date.now()); setError(""); } })
             .catch((e) => { if (alive && !hasLoaded.current) setError(e.message || "Could not load your dashboard."); });
         refresh();
-        const interval = setInterval(refresh, 5000);
+        const interval = setInterval(refresh, hasLive ? 2000 : 5000);
         return () => { alive = false; clearInterval(interval); };
-    }, [load]);
+    }, [load, hasLive]);
 
     useEffect(() => {
-        const clock = setInterval(() => setClockNow(Date.now() + serverOffset), 1000);
+        const clock = setInterval(() => setClockNow(Date.now() + serverOffset), 250);
         return () => clearInterval(clock);
     }, [serverOffset]);
 
@@ -42,6 +46,12 @@ function DashboardPage() {
 
     const stats = data?.stats;
     const rooms = data?.rooms || [];
+    const liveRooms = rooms.filter((room) => room.live && room.isMyParticipation);
+    const bookRoom = liveRooms.find((room) => room.id === bookRoomId) || liveRooms[0] || null;
+    const openSquadBook = (id) => {
+        setBookRoomId(id);
+        bookRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
 
     return (
         <div>
@@ -68,10 +78,10 @@ function DashboardPage() {
                 )}
             </div>
 
-            {(rooms.filter((room) => room.live && room.isMyParticipation)).length > 0 ? (
-                <SectionCard title="Your live auction information" subtitle="Each auction is shown independently; data refreshes automatically every 5 seconds" bodyClassName="p-0">
+            {liveRooms.length > 0 ? (
+                <SectionCard title="Your live auction information" subtitle="Each auction is shown independently; data refreshes automatically every 2 seconds" bodyClassName="p-0">
                     <div className="divide-y divide-border/60">
-                        {rooms.filter((room) => room.live && room.isMyParticipation).map((room) => (
+                        {liveRooms.map((room) => (
                             <div key={`live-${room.id}`} className="p-4">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="min-w-0">
@@ -81,21 +91,30 @@ function DashboardPage() {
                                         </div>
                                         <p className="mt-1 text-[11px] text-muted-foreground">Tournament: {room.tournament_name || room.tournament || "Not specified"} · {room.live_team_count} participating teams · code {room.room_code}</p>
                                     </div>
-                                    <Button asChild size="sm" variant="outline"><Link to="/room/$code" params={{ code: room.room_code }}>Open live room <ArrowRight className="ml-1 h-3.5 w-3.5" /></Link></Button>
+                                    <div className="flex flex-wrap gap-2">
+                                        <Button size="sm" variant="outline" onClick={() => openSquadBook(room.id)}>Squad Book</Button>
+                                        <Button asChild size="sm" variant="outline"><Link to="/room/$code" params={{ code: room.room_code }}>Open live room <ArrowRight className="ml-1 h-3.5 w-3.5" /></Link></Button>
+                                    </div>
                                 </div>
                                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
                                     <LiveMetric label="Auction status" value={room.status === "AUCTION_LIVE" ? "LIVE" : room.status === "AUCTION_HELD" ? "ON HOLD" : "PAUSED"} />
                                     <LiveMetric label="Current player" value={room.current_lot_name || "Waiting for next player"} />
-                                    <LiveMetric label="Current highest bid" value={<Credits value={room.current_high_bid || room.current_lot_base || 0} />} />
+                                    <LiveMetric label="Player base price" value={room.current_lot_name ? <Credits value={room.current_lot_base || 0} /> : "—"} />
+                                    <LiveMetric label="Current highest bid" value={room.current_high_bid ? <Credits value={room.current_high_bid} /> : "No bids yet"} />
                                     <LiveMetric label="Highest bidder / team" value={room.current_high_bidder_name || "—"} />
                                     <LiveMetric label="Your team" value={room.me?.team_name || room.me?.display_name || "—"} />
                                     <LiveMetric label="Your remaining purse" value={<Credits value={room.me?.purse_remaining ?? 0} />} />
                                     <LiveMetric label="Your total purse" value={<Credits value={room.me?.purse_total ?? room.purse_limit ?? 0} />} />
                                     <LiveMetric label="Your purse spent" value={<Credits value={room.me?.purse_spent ?? 0} />} />
                                     <LiveMetric label="Players purchased" value={room.me?.players_count ?? 0} />
-                                    <LiveMetric label="Remaining squad slots" value={Math.max(0, Number(room.squad_size || 0) - Number(room.me?.players_count || 0))} />
-                                    <LiveMetric label="Participating teams" value={room.live_team_count} />
+                                    <LiveMetric label="Squad completion" value={<SquadProgress count={Number(room.me?.players_count || 0)} min={Number(room.min_squad_size || room.squad_size || 0)} />} />
                                     <LiveMetric label="Current auction timer" value={room.status === "AUCTION_HELD" ? `Hold: ${Math.max(0, Math.ceil((Number(room.hold_ends_at || 0) - clockNow) / 1000))}s` : room.status === "AUCTION_PAUSED" ? "Paused" : room.lot_ends_at ? `${Math.max(0, Math.ceil(((Number(room.lot_ends_at) < 1_000_000_000_000 ? Number(room.lot_ends_at) * 1000 : Number(room.lot_ends_at)) - clockNow) / 1000))}s` : "Waiting"} />
+                                </div>
+                                <div className="mt-3 rounded-lg border border-border/60 bg-background/40 px-3 py-2">
+                                    <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Your purchased players</p>
+                                    <p className="mt-1 text-[12.5px]">
+                                        {(room.live_purchases || []).filter((p) => p.participant_id === room.me?.id).map((p) => `${p.player_name} (${p.purchase_price})`).join(" · ") || "None yet"}
+                                    </p>
                                 </div>
                                 <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                                     {(room.live_teams || []).map((team) => (
@@ -165,13 +184,30 @@ function DashboardPage() {
                 </SectionCard>
 
                 <div className="space-y-4">
-                    <SectionCard title="Squad book">
-                        <dl className="space-y-2.5 text-[13px]">
-                            <Row label="Players bought" value={stats?.squadsBuilt ?? "—"} />
-                            <Row label="Highest purchase" value={stats ? <Credits value={stats.highestPurchase} /> : "—"} />
-                            <Row label="Most valuable buy" value={stats?.mostValuable ? `${stats.mostValuable.name}` : "—"} />
-                        </dl>
-                    </SectionCard>
+                    <div ref={bookRef}>
+                        <SectionCard title="Squad Book" subtitle={bookRoom ? "Live auction only" : "Live auctions"} bodyClassName="p-0">
+                            {bookRoom ? (
+                                <>
+                                    {liveRooms.length > 1 ? (
+                                        <div className="border-b border-border/60 px-4 py-2">
+                                            <select aria-label="Squad Book auction" value={bookRoom.id} onChange={(e) => setBookRoomId(e.target.value)} className="h-9 w-full rounded-md border border-border bg-background px-2 text-[12.5px]">
+                                                {liveRooms.map((room) => <option key={room.id} value={room.id}>{room.name} · {room.room_code}</option>)}
+                                            </select>
+                                        </div>
+                                    ) : <p className="border-b border-border/60 px-4 py-2 text-[12.5px] font-medium">{bookRoom.name} · {bookRoom.room_code}</p>}
+                                    <SquadBook
+                                        key={bookRoom.id}
+                                        purchases={bookRoom.live_purchases || []}
+                                        me={bookRoom.me}
+                                        minSquad={bookRoom.min_squad_size || bookRoom.squad_size}
+                                        maxSquad={bookRoom.max_squad_size || bookRoom.squad_size}
+                                    />
+                                </>
+                            ) : (
+                                <p className="px-4 py-6 text-center text-[12.5px] text-muted-foreground">No live auction. Squads from finished auctions are on each auction's Results page.</p>
+                            )}
+                        </SectionCard>
+                    </div>
 
                     <SectionCard title="Recent activity" bodyClassName="p-0">
                         {!data ? (
@@ -197,11 +233,13 @@ function DashboardPage() {
     );
 }
 
-function Row({ label, value }) {
+function SquadProgress({ count, min }) {
     return (
-        <div className="flex items-center justify-between gap-3">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="truncate text-right font-medium">{value}</dd>
+        <div>
+            <span>{count}/{min} minimum</span>
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary">
+                <div className="h-full rounded-full bg-primary" style={{ width: `${min ? Math.min(100, (count / min) * 100) : 0}%` }} />
+            </div>
         </div>
     );
 }

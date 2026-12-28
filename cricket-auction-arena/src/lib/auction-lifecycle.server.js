@@ -24,7 +24,7 @@ export function publicRoomState(room) {
         "current_lot_name", "current_lot_base", "current_high_bid", "current_high_bidder_id",
         "current_high_bidder_name", "bid_count", "lot_ends_at", "hold_ends_at", "paused_remaining",
         "auction_version", "lot_seq", "sold_count", "unsold_count", "pool_size", "event_sequence",
-        "last_bid_extended_at", "timer_extension_count", "lot_holds_used", "bidder_hold_count", "bidder_hold_seconds", "active_hold_by", "base_bid_increment", "minimum_custom_bid_increment", "bid_increment", "custom_bidding_enabled", "lot_started_at", "timer_state", "recent_bids",
+        "last_bid_extended_at", "timer_extension_count", "lot_holds_used", "lot_holds_remaining", "hold_started_at", "hold_status", "hold_player_key", "bidder_hold_count", "bidder_hold_seconds", "active_hold_by", "base_bid_increment", "minimum_custom_bid_increment", "bid_increment", "custom_bidding_enabled", "lot_started_at", "timer_state", "recent_bids",
         "unsold_round_started", "last_sold_name", "last_sold_price", "last_sold_to",
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
@@ -35,6 +35,26 @@ export async function notifyRoom(db, room) {
     const latest = await db.entities.AuctionRoom.get(room.id);
     if (!latest) return;
     await publishRoomUpdate(latest.room_code, { type: "room_changed", refresh: true, room: publicRoomState(latest), serverNow: Date.now() }).catch(() => {});
+}
+
+export const NO_HOLD = {
+    hold_status: "none", hold_started_at: 0, hold_ends_at: 0, hold_player_key: "",
+    active_hold_by: "", active_hold_participant_id: "", active_hold_user_id: "",
+};
+
+/** The only way a HOLD ends: restore exactly the time that was left when it began.
+ * Returns null when another request already did it (compare-and-swap).
+ */
+export async function resumeFromHold(db, room, actorName = "System") {
+    const resumed = await casRoom(db, room, {
+        ...NO_HOLD,
+        status: "AUCTION_LIVE",
+        lot_ends_at: Date.now() + Math.max(1, Number(room.paused_remaining || 1)),
+        paused_remaining: 0,
+        timer_state: "running",
+    });
+    if (resumed) await logEvent(db, room.id, "bidder_hold_ended", "Bidder hold ended; auction resumed", actorName);
+    return resumed ? db.entities.AuctionRoom.get(room.id) : null;
 }
 
 export async function logEvent(db, roomId, event_type, message, actor_name = "") {
@@ -136,7 +156,9 @@ export async function openLot(db, room, player, shouldBroadcast = true) {
         settle_token: "",
         last_bid_extended_at: 0,
         timer_extension_count: 0,
+        ...NO_HOLD,
         lot_holds_used: 0,
+        lot_holds_remaining: Math.min(3, Math.max(0, Number(room.bidder_hold_count || 0))),
         lot_ends_at: deadline,
     };
     const updated = await casRoom(db, room, patch);

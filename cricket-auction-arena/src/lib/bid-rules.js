@@ -132,9 +132,10 @@ export function isFinalRequiredSlot(minSquadSize, playersCount) {
     return Math.max(0, Number(minSquadSize || 0) - Number(playersCount || 0)) === 1;
 }
 
-/** Preserve the server deadline except for an accepted bid in the final window.
- * Every accepted bid with <15 seconds remaining adds exactly 15 seconds to
- * the existing deadline. Rejected bids never call this helper.
+/** The one anti-sniping rule, used by the atomic bid write.
+ * Time is compared in the whole seconds bidders see (rounded up, like the
+ * countdown): a bid while the clock reads 15s or more leaves the deadline
+ * alone; a bid while it reads 14s or less adds 15 seconds to the deadline.
  */
 export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thresholdSeconds = 15) {
     const end = Number(currentEndsAt) || 0;
@@ -142,7 +143,7 @@ export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thr
     const remaining = end - serverNow;
     const extension = Math.max(0, Number(extensionSeconds) || 0);
     const thresholdMs = Math.max(0, Number(thresholdSeconds) || 0) * 1000;
-    return remaining > 0 && remaining < thresholdMs && extension > 0
+    return remaining > 0 && Math.ceil(remaining / 1000) * 1000 < thresholdMs && extension > 0
         ? end + extension * 1000
         : end;
 }

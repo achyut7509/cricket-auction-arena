@@ -205,3 +205,10 @@ test("host-configured open timer is used for the initial lot deadline", () => {
     assert.equal(getInitialOpenBidDeadline(1_000, 80), 81_000);
     assert.equal(getInitialOpenBidDeadline(1_000, 100), 101_000);
 });
+
+test("the extension follows the whole seconds shown on the clock", () => {
+    const end = 100_000;
+    const after = (secondsLeft) => getLotEndAfterBid(end, end - secondsLeft * 1000);
+    for (const seconds of [89, 72, 48, 30, 16, 15, 14.001]) assert.equal(after(seconds), end, `${seconds}s shows 15s or more`);
+    for (const seconds of [14, 10, 5, 1, 0.2]) assert.equal(after(seconds), end + 15_000, `${seconds}s shows 14s or less`);
+});
