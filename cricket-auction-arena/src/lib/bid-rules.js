@@ -133,7 +133,7 @@ export function isFinalRequiredSlot(minSquadSize, playersCount) {
 }
 
 /** Preserve the server deadline except for an accepted bid in the final window.
- * Every accepted bid with <=15 seconds remaining adds exactly 15 seconds to
+ * Every accepted bid with <15 seconds remaining adds exactly 15 seconds to
  * the existing deadline. Rejected bids never call this helper.
  */
 export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thresholdSeconds = 15) {
@@ -142,7 +142,7 @@ export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thr
     const remaining = end - serverNow;
     const extension = Math.max(0, Number(extensionSeconds) || 0);
     const thresholdMs = Math.max(0, Number(thresholdSeconds) || 0) * 1000;
-    return remaining > 0 && remaining <= thresholdMs && extension > 0
+    return remaining > 0 && remaining < thresholdMs && extension > 0
         ? end + extension * 1000
         : end;
 }
