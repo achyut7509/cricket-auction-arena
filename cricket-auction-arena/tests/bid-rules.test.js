@@ -66,13 +66,6 @@ test("each open-bid lot starts with a server deadline exactly 60 seconds ahead",
     assert.equal(getInitialOpenBidDeadline(1_000), 61_000);
 });
 
-test("host-configured 60, 80 and 100 second durations are preserved for each new player", () => {
-    const now = 1_000_000;
-    assert.equal(getInitialOpenBidDeadline(now, 60), now + 60_000);
-    assert.equal(getInitialOpenBidDeadline(now, 80), now + 80_000);
-    assert.equal(getInitialOpenBidDeadline(now, 100), now + 100_000);
-});
-
 test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the original deadline", () => {
     const end = 60_000;
     for (const remainingSeconds of [55, 48, 40, 30, 20, 16]) {
@@ -81,17 +74,18 @@ test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the origin
     }
 });
 
-test("a bid at exactly 15 seconds does not extend; bids below 15 seconds add exactly 15 seconds", () => {
+test("only a bid strictly below 15 seconds adds 15 seconds to the existing deadline", () => {
     const end = 60_000;
     assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), end, "exactly 15s remaining does not extend");
-    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 75_000, "14s remaining adds 15s");
-    assert.equal(getLotEndAfterBid(end, 50_000, 15, 15), 75_000, "10s remaining adds 15s");
-    assert.equal(getLotEndAfterBid(end, 55_000, 15, 15), 75_000, "5s remaining adds 15s");
-    assert.equal(getLotEndAfterBid(end, 58_000, 15, 15), 75_000, "2s remaining adds 15s");
+    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 75_000, "14s remaining becomes 29s");
+    assert.equal(getLotEndAfterBid(end, 50_000, 15, 15), 75_000, "10s remaining becomes 25s");
+    assert.equal(getLotEndAfterBid(end, 55_000, 15, 15), 75_000, "5s remaining becomes 20s");
+    assert.equal(getLotEndAfterBid(end, 59_000, 15, 15), 75_000, "1s remaining becomes 16s");
     assert.equal(getLotEndAfterBid(75_000, 61_000, 15, 15), 90_000, "a subsequent late bid adds another 15s");
-    assert.equal(getLotEndAfterBid(75_000, 59_000, 15, 15), 75_000, "more than 15s remaining does not extend");
-    assert.equal(getLotEndAfterBid(75_000, 75_000, 15, 15), 75_000, "expired lot does not extend");
+    assert.equal(getLotEndAfterBid(72_000, 56_000, 15, 15), 72_000, "16s remaining does not extend");
+    assert.equal(getLotEndAfterBid(72_000, 72_000, 15, 15), 72_000, "expired lot does not extend");
 });
+
 
 test("continuous bidding accepts repeated teams whenever they are no longer constrained by turn order", () => {
     const sequence = [
@@ -106,18 +100,31 @@ test("continuous bidding accepts repeated teams whenever they are no longer cons
     assert.equal(current, 40);
 });
 
-test("timer extension is unchanged above 15 seconds and adds exactly 15 seconds to the existing deadline in final window", () => {
+test("initial 60, 80 and 100 second durations are respected", () => {
+    assert.equal(getInitialOpenBidDeadline(1_000, 60), 61_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 80), 81_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 100), 101_000);
+});
+
+test("timer extension is additive only below 15 seconds", () => {
     const originalDeadline = 60_000;
-    assert.equal(getLotEndAfterBid(originalDeadline, 12_000, 15, 15), originalDeadline); // 48s remain
-    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 15, 15), originalDeadline); // 30s remain
-    assert.equal(getLotEndAfterBid(originalDeadline, 40_000, 15, 15), originalDeadline); // 20s remain
-    assert.equal(getLotEndAfterBid(originalDeadline, 44_000, 15, 15), originalDeadline); // 16s remain
-    const atBoundary = getLotEndAfterBid(originalDeadline, 45_000, 15, 15);
-    assert.equal(atBoundary, originalDeadline); // exactly 15s does not extend
-    const firstExtension = getLotEndAfterBid(originalDeadline, 46_000, 15, 15);
-    assert.equal(firstExtension, 75_000); // 14s remaining + exactly 15s
-    assert.equal(getLotEndAfterBid(firstExtension, 61_000, 15, 15), 90_000);
-    assert.equal(getLotEndAfterBid(90_000, 76_000, 15, 15), 105_000);
+    for (const remainingSeconds of [89, 72, 48, 30, 16, 15]) {
+        const end = originalDeadline + (remainingSeconds - 60) * 1000;
+        const acceptedAt = originalDeadline - 60_000;
+        assert.equal(getLotEndAfterBid(end, acceptedAt, 15, 15), end, `${remainingSeconds}s remains unchanged`);
+    }
+    assert.equal(getLotEndAfterBid(originalDeadline, 46_000, 15, 15), 75_000); // 14 -> 29
+    assert.equal(getLotEndAfterBid(75_000, 65_000, 15, 15), 90_000); // 10 -> 25
+});
+
+test("shared player hold allocation is room-wide and resets for a different player", async () => {
+    const { getPlayerHoldAllocation } = await import("../src/lib/bid-rules.js");
+    assert.deepEqual(getPlayerHoldAllocation(0, 0, "player-a", "player-a"), { maximum: 0, used: 0, remaining: 0 });
+    assert.deepEqual(getPlayerHoldAllocation(3, 0, "player-a", "player-a"), { maximum: 3, used: 0, remaining: 3 });
+    assert.deepEqual(getPlayerHoldAllocation(3, 2, "player-a", "player-a"), { maximum: 3, used: 2, remaining: 1 });
+    assert.deepEqual(getPlayerHoldAllocation(3, 3, "player-a", "player-a"), { maximum: 3, used: 3, remaining: 0 });
+    assert.deepEqual(getPlayerHoldAllocation(3, 3, "player-b", "player-a"), { maximum: 3, used: 0, remaining: 3 });
+    assert.deepEqual(getPlayerHoldAllocation(9, 0, "player-a", "player-a"), { maximum: 3, used: 0, remaining: 3 });
 });
 
 test("increment validation is relative to the latest reference, not zero", () => {
@@ -197,18 +204,4 @@ test("custom bid validation is anchored to the current highest bid, not zero", a
     assert.equal(getBidIncrementValidation(11, 6, 5, 5).valid, true);
     assert.equal(getBidIncrementValidation(16, 6, 5, 5).valid, true);
     assert.equal(getBidIncrementValidation(12, 6, 5, 5).valid, false);
-});
-
-
-test("host-configured open timer is used for the initial lot deadline", () => {
-    assert.equal(getInitialOpenBidDeadline(1_000, 60), 61_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 80), 81_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 100), 101_000);
-});
-
-test("the extension follows the whole seconds shown on the clock", () => {
-    const end = 100_000;
-    const after = (secondsLeft) => getLotEndAfterBid(end, end - secondsLeft * 1000);
-    for (const seconds of [89, 72, 48, 30, 16, 15, 14.001]) assert.equal(after(seconds), end, `${seconds}s shows 15s or more`);
-    for (const seconds of [14, 10, 5, 1, 0.2]) assert.equal(after(seconds), end + 15_000, `${seconds}s shows 14s or less`);
 });

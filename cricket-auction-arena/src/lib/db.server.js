@@ -1,5 +1,5 @@
-import { getLotEndAfterBid, normalizeEpochMilliseconds } from './bid-rules.js';
 import { env } from 'cloudflare:workers';
+import { getLotEndAfterBid } from './bid-rules.js';
 
 const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','TeamSquad','User'];
 const HOST_USERNAME = 'host@123';
@@ -106,21 +106,6 @@ async function ensureEntityTable(D, table) {
 const parse = (row) => row ? ({ id: row.id, ...JSON.parse(row.data), created_date: row.created_date, updated_date: row.updated_date }) : null;
 const json = (value) => JSON.stringify(value ?? {});
 
-// Builds `json_set(...)` for just the patched fields.
-function patchSql(patch) {
-  const entries = Object.entries(patch || {}).filter(([key, value]) => key !== 'id' && key !== 'created_date' && value !== undefined);
-  if (entries.some(([key]) => !/^[a-zA-Z_][\w]*$/.test(key))) throw new Error('Invalid update field');
-  let expression = 'data';
-  const values = [];
-  // D1 limits the number of arguments per SQL function, so nest in chunks.
-  for (let i = 0; i < entries.length; i += 12) {
-    const chunk = entries.slice(i, i + 12);
-    expression = `json_set(${expression}, ${chunk.map(([key]) => `'$.${key}', json(?)`).join(', ')})`;
-    values.push(...chunk.map(([, value]) => json(value)));
-  }
-  return { expression, values };
-}
-
 function whereSql(query = {}) {
   const clauses = [], values = [];
   for (const [key, condition] of Object.entries(query)) {
@@ -153,25 +138,20 @@ export function entityStore(database = null) {
       async filter(query = {}, options = {}) { await ensureEntityTable(D, table); const w=whereSql(query); const sort=String(options.sort||'').trim(); let order='created_date DESC'; if(sort){const desc=sort.startsWith('-');const field=sort.replace(/^-/, '');if(!/^[a-zA-Z_][\w]*$/.test(field))throw new Error('Invalid sort field');const column=field==='created_date'||field==='updated_date'?field:`json_extract(data,'$.${field}')`;order=`${column} ${desc?'DESC':'ASC'}`;} const limit=Math.max(1,Math.min(Number(options.limit)||100,10000)); const offset=Math.max(0,Number(options.offset)||0); const sql=`SELECT * FROM ${table} ${w.sql?`WHERE ${w.sql}`:''} ORDER BY ${order} LIMIT ? OFFSET ?`; const result=await D.prepare(sql).bind(...w.values,limit,offset).all(); return { items:(result.results||[]).map(parse), count:(result.results||[]).length }; },
       async list(options={}) { return (await this.filter({},options)).items; },
       async count(query={}) { await ensureEntityTable(D, table); const w=whereSql(query); const row=await D.prepare(`SELECT COUNT(*) AS n FROM ${table} ${w.sql?`WHERE ${w.sql}`:''}`).bind(...w.values).first(); return row?.n||0; },
-      // Writes only the patched fields, inside one statement, so it can never
-      // roll back a bid, HOLD or deadline committed by a concurrent request.
-      async update(id, patch) {
-        await ensureEntityTable(D, table);
-        const { expression, values } = patchSql(patch);
-        const result = await D.prepare(`UPDATE ${table} SET data=${expression},updated_date=? WHERE id=?`)
-          .bind(...values, new Date().toISOString(), String(id)).run();
-        if (Number(result?.meta?.changes || 0) !== 1) throw new Error(`${name} record not found`);
-        return this.get(id);
-      },
+      async update(id, patch) { await ensureEntityTable(D, table); const old=await this.get(id); if(!old) throw new Error(`${name} record not found`); const merged={...old,...patch}; delete merged.id; delete merged.created_date; const now=new Date().toISOString(); await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=?`).bind(json(merged),now,String(id)).run(); return {id,...merged,created_date:old.created_date,updated_date:now}; },
       // Atomic compare-and-swap: the version check happens inside the D1 UPDATE.
       async compareAndSwap(id, field, expectedValue, patch) {
         await ensureEntityTable(D, table);
         if (!/^[a-zA-Z_][\w]*$/.test(field)) throw new Error('Invalid compare-and-swap field');
-        const { expression, values } = patchSql(patch);
-        const result = await D.prepare(`UPDATE ${table} SET data=${expression},updated_date=? WHERE id=? AND COALESCE(CAST(json_extract(data, '$.${field}') AS INTEGER),0)=?`)
-          .bind(...values, new Date().toISOString(), String(id), Number(expectedValue) || 0).run();
+        const old = await this.get(id);
+        if (!old) return null;
+        const merged = { ...old, ...patch };
+        delete merged.id; delete merged.created_date;
+        const now = new Date().toISOString();
+        const result = await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=? AND COALESCE(CAST(json_extract(data, '$.${field}') AS INTEGER),0)=?`)
+          .bind(json(merged), now, String(id), Number(expectedValue) || 0).run();
         if (Number(result?.meta?.changes || 0) !== 1) return null;
-        return this.get(id);
+        return { id, ...merged, created_date: old.created_date, updated_date: now };
       },
       async atomicPlaceBid(roomId, expectedLotSeq, patch, bid) {
         if (name !== 'AuctionRoom') throw new Error('Atomic bid writes are only available on AuctionRoom');
@@ -180,13 +160,18 @@ export function entityStore(database = null) {
         const old = await this.get(roomId);
         if (!old) return null;
         const acceptanceNow = Date.now();
-        const previousDeadline = normalizeEpochMilliseconds(old.lot_ends_at);
-        const nextDeadline = getLotEndAfterBid(previousDeadline, acceptanceNow);
+        const storedDeadline = Number(old.lot_ends_at || 0);
+        const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
+        // Use the same pure rule exercised by timer unit tests. Only a valid
+        // bid strictly below 15 seconds extends the existing deadline by 15s.
+        const nextDeadline = getLotEndAfterBid(previousDeadline, acceptanceNow, 15, 15);
         const extendFinalWindow = nextDeadline !== previousDeadline;
         const merged = {
           ...old,
           ...patch,
-          // Decided by the server, from the server clock, inside this write.
+          // The D1 transaction owns the authoritative extension decision. A bid
+          // at/above 15s preserves the original deadline; a valid bid strictly
+          // below 15 seconds adds 15 seconds to that existing deadline.
           lot_ends_at: nextDeadline,
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
@@ -204,7 +189,7 @@ export function entityStore(database = null) {
             AND COALESCE(CAST(json_extract(data, '$.auction_version') AS INTEGER),0)=?
             AND json_extract(data, '$.status')='AUCTION_LIVE'
             AND json_extract(data, '$.current_lot_status')='live'
-            AND CASE WHEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)<1000000000000 THEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)*1000 ELSE COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0) END>?
+            AND COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)>?
             AND NOT EXISTS (
               SELECT 1 FROM entity_auctionbid b
               WHERE json_extract(b.data, '$.room_id')=?
@@ -243,39 +228,6 @@ export function entityStore(database = null) {
         const roomChanges = Number(results?.[0]?.meta?.changes || 0);
         const bidChanges = Number(results?.[1]?.meta?.changes || 0);
         if (roomChanges !== 1 || bidChanges !== 1) return null;
-        return { id: String(roomId), ...merged, created_date: old.created_date, updated_date: nowIso };
-      },
-      async atomicStartBidderHold(roomId, expectedLotSeq, expectedAuctionVersion, patch) {
-        if (name !== 'AuctionRoom') throw new Error('Atomic bidder holds are only available on AuctionRoom');
-        await ensureEntityTable(D, 'entity_auctionroom');
-        const old = await this.get(roomId);
-        if (!old) return null;
-        const now = Date.now();
-        const rawDeadline = Number(old.lot_ends_at || 0);
-        const deadline = rawDeadline > 0 && rawDeadline < 1_000_000_000_000 ? rawDeadline * 1000 : rawDeadline;
-        const merged = {
-          ...old,
-          ...patch,
-          lot_seq: Number(expectedLotSeq) + 1,
-          auction_version: Number(expectedAuctionVersion || 0) + 1,
-        };
-        delete merged.id; delete merged.created_date;
-        const nowIso = new Date(now).toISOString();
-        const result = await D.prepare(`UPDATE entity_auctionroom SET data=?,updated_date=?
-          WHERE id=?
-            AND COALESCE(CAST(json_extract(data, '$.lot_seq') AS INTEGER),0)=?
-            AND COALESCE(CAST(json_extract(data, '$.auction_version') AS INTEGER),0)=?
-            AND json_extract(data, '$.status')='AUCTION_LIVE'
-            AND json_extract(data, '$.current_lot_status') IN ('live','sealed')
-            AND CASE WHEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)<1000000000000
-              THEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)*1000
-              ELSE COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0) END>?
-            AND COALESCE(CAST(json_extract(data, '$.hold_ends_at') AS INTEGER),0)<=0
-            AND COALESCE(CAST(json_extract(data, '$.lot_holds_used') AS INTEGER),0)
-              < COALESCE(CAST(json_extract(data, '$.bidder_hold_count') AS INTEGER),0)`)
-          .bind(json(merged), nowIso, String(roomId), Number(expectedLotSeq) || 0,
-            Number(expectedAuctionVersion) || 0, now).run();
-        if (Number(result?.meta?.changes || 0) !== 1) return null;
         return { id: String(roomId), ...merged, created_date: old.created_date, updated_date: nowIso };
       },
       async delete(id) { await ensureEntityTable(D, table); await D.prepare(`DELETE FROM ${table} WHERE id=?`).bind(String(id)).run(); return {id}; },

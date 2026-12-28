@@ -20,7 +20,6 @@ import { LiveAnalytics } from "@/components/auction/LiveAnalytics";
 import { QueuePanel } from "@/components/auction/QueuePanel";
 import { EventLog, BidFeed } from "@/components/auction/EventLog";
 import { LobbyPanel } from "@/components/auction/LobbyPanel";
-import { SquadBook } from "@/components/auction/SquadBook";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -58,7 +57,7 @@ function RoomPage() {
     const finalize = useServerFn(finalizeAuction);
     const settle = useServerFn(settleLot);
     const hold = useServerFn(setBidderHold);
-    const requestHold = useServerFn(requestBidderHold);
+    const useHold = useServerFn(requestBidderHold);
     const startUnsold = useServerFn(startUnsoldRound);
     const skipOrUnsold = useServerFn(skipOrUnsoldPlayer);
     const leave = useServerFn(leaveRoom);
@@ -72,7 +71,7 @@ function RoomPage() {
     if (!state?.room) return null;
     if (pathname !== `/room/${code}`) return <Outlet />;
 
-    const { room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, poolStats, mySealedBid, nextMinBid, maxBid, purchases } = state;
+    const { room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, poolStats, mySealedBid, nextMinBid, maxBid } = state;
     const isMember = state.isMember;
 
     const runBid = async (amount, idempotencyKey, allIn = false, customBid = false, expectedCurrentBid) => {
@@ -141,7 +140,7 @@ function RoomPage() {
                 />
             ) : ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status) ? (
                 <AuctionView
-                    room={room} participants={participants} highestBidder={highestBidder} me={me} isHost={isHost} lot={lot} queue={queue} mySquad={mySquad} purchases={purchases}
+                    room={room} participants={participants} highestBidder={highestBidder} me={me} isHost={isHost} lot={lot} queue={queue} mySquad={mySquad}
                     events={events} poolStats={poolStats} mySealedBid={mySealedBid} nextMinBid={nextMinBid} maxBid={maxBid}
                     serverOffset={serverOffset}
                     busy={busy} code={code}
@@ -150,7 +149,7 @@ function RoomPage() {
                     onSealedBid={(amount) => run("sealed", () => sealed({ data: { roomCode: code, amount } }), "Sealed bid locked in")}
                     onPause={() => run("pause", () => pause({ data: { roomCode: code } }), "Auction paused")}
                     onResume={() => run("resume", () => resume({ data: { roomCode: code } }), "Auction resumed")}
-                    onUseHold={() => run("use-hold", () => requestHold({ data: { roomCode: code } }), "Auction hold started")}
+                    onUseHold={() => run("use-hold", () => useHold({ data: { roomCode: code, requestId: crypto.randomUUID() } }), "Auction hold started")}
                     onStartUnsold={() => run("unsold-round", () => startUnsold({ data: { roomCode: code } }), "Unsold round started")}
                     onSettle={() => run("settle", () => settle({ data: { roomCode: code } }))}
                     onSkip={(markUnsold) => run("skip", () => skipOrUnsold({ data: { roomCode: code, markUnsold } }), markUnsold ? "Player marked unsold" : "Player skipped")}
@@ -165,7 +164,7 @@ function RoomPage() {
 }
 
 function AuctionView({
-    room, participants, highestBidder, me, isHost, lot, queue, mySquad, purchases, events, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
+    room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
     serverOffset, onNominate, onBid, onSealedBid, onPause, onResume, onUseHold, onStartUnsold, onSettle, onSkip, onFinalize, onHold,
 }) {
     const remaining = useCountdown(room.lot_ends_at || 0, serverOffset);
@@ -215,7 +214,7 @@ function AuctionView({
                             <BidConsole
                                 room={room} me={me} maxBid={maxBid} nextMin={nextMinBid} remaining={remaining}
                                 onBid={onBid} onSealedBid={onSealedBid} onUseHold={onUseHold} mySealedBid={mySealedBid}
-                                busy={!!busy} isLive={isLive} holdRemaining={holdRemaining}
+                                busy={!!busy} isLive={isLive}
                             />
                         ) : null}
                     </PlayerLotCard>
@@ -306,14 +305,19 @@ function AuctionView({
                 <SectionCard title="Auction log" bodyClassName="p-2">
                     <EventLog events={events} />
                 </SectionCard>
-                <SectionCard title="Squad Book" subtitle={`This auction only · ${room.name}`} bodyClassName="p-0">
-                    <SquadBook
-                        key={room.id}
-                        purchases={purchases || mySquad || []}
-                        me={me && !me.is_spectator && me.participant_role !== "spectator" ? me : null}
-                        minSquad={room.min_squad_size || room.squad_size}
-                        maxSquad={room.max_squad_size || room.squad_size}
-                    />
+                <SectionCard title="My squad" subtitle={`${mySquad?.length || 0} bought · minimum ${room.min_squad_size || room.squad_size} · maximum ${room.max_squad_size || room.squad_size}`} bodyClassName="p-0">
+                    {(mySquad || []).length === 0 ? (
+                        <p className="px-4 py-8 text-center text-[12.5px] text-muted-foreground">No players yet.</p>
+                    ) : (
+                        <ul className="divide-y divide-border/50">
+                            {mySquad.map((s) => (
+                                <li key={s.id} className="flex items-center justify-between px-4 py-2 text-[12.5px]">
+                                    <span className="truncate">{s.player_name}</span>
+                                    <span className="num text-muted-foreground">{s.purchase_price}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
                 </SectionCard>
             </div>
         </div>

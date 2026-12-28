@@ -17,7 +17,7 @@ export function getRoomBidIncrement(room) {
     );
 }
 export function getInitialOpenBidDeadline(serverNow, durationSeconds = OPEN_BID_TIMER_SECONDS) {
-    const duration = Math.min(300, Math.max(5, Number(durationSeconds) || OPEN_BID_TIMER_SECONDS));
+    const duration = Math.max(1, Number(durationSeconds) || OPEN_BID_TIMER_SECONDS);
     return Number(serverNow) + duration * 1000;
 }
 /** Convert a rupee amount to integer paise without floating-point arithmetic.
@@ -127,15 +127,24 @@ export function getQuickBidCards(currentBid, basePrice, configuredIncrement = 5)
     }));
 }
 
+
+/** Shared per-player hold allowance. The counter is room-wide, not per team. */
+export function getPlayerHoldAllocation(configuredMaximum, usedCount, currentPlayerKey, holdPlayerKey) {
+    const maximum = Math.min(3, Math.max(0, Number(configuredMaximum) || 0));
+    const used = String(currentPlayerKey || "") === String(holdPlayerKey || "")
+        ? Math.min(maximum, Math.max(0, Number(usedCount) || 0)) : 0;
+    return { maximum, used, remaining: Math.max(0, maximum - used) };
+}
+
 /** All-In is restricted to the final slot needed to satisfy the minimum squad. */
 export function isFinalRequiredSlot(minSquadSize, playersCount) {
     return Math.max(0, Number(minSquadSize || 0) - Number(playersCount || 0)) === 1;
 }
 
-/** The one anti-sniping rule, used by the atomic bid write.
- * Time is compared in the whole seconds bidders see (rounded up, like the
- * countdown): a bid while the clock reads 15s or more leaves the deadline
- * alone; a bid while it reads 14s or less adds 15 seconds to the deadline.
+/** Preserve the server deadline unless an accepted bid arrives strictly below
+ * the final-window threshold. In that case, add the extension to the existing
+ * deadline so the remaining time grows by exactly 15 seconds (14 -> 29).
+ * Rejected bids never call this helper.
  */
 export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thresholdSeconds = 15) {
     const end = Number(currentEndsAt) || 0;
@@ -143,7 +152,7 @@ export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thr
     const remaining = end - serverNow;
     const extension = Math.max(0, Number(extensionSeconds) || 0);
     const thresholdMs = Math.max(0, Number(thresholdSeconds) || 0) * 1000;
-    return remaining > 0 && Math.ceil(remaining / 1000) * 1000 < thresholdMs && extension > 0
+    return remaining > 0 && remaining < thresholdMs && extension > 0
         ? end + extension * 1000
         : end;
 }
