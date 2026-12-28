@@ -145,8 +145,9 @@ export function BidConsole({
                             aria-label={`Bid ${formatInr(value)}`}
                             className="group min-w-0 rounded-xl border border-primary/40 bg-card px-2 py-4 text-center shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:border-primary hover:bg-primary/10 hover:shadow-md active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40"
                         >
+                            <span className="mb-1 block text-[9px] font-bold tracking-[0.16em] text-muted-foreground">QUICK BID {card}</span>
                             <span className="block text-xl font-black tabular-nums text-primary sm:text-2xl">{formatInr(value)}</span>
-                            <span className="mt-1 block text-[10px] font-bold tracking-[0.12em] text-foreground">{pendingAmounts.has(value) ? "SUBMITTING…" : "BID NOW"}</span>
+                            <span className="mt-1 block text-[10px] font-bold tracking-[0.12em] text-foreground">{pendingAmounts.has(value) ? "SUBMITTING…" : "PLACE BID"}</span>
                         </button>
                     );
                 })}

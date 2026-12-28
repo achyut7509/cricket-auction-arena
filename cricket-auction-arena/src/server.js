@@ -6,6 +6,10 @@ import { settleExpiredRoom } from './lib/server-fns.js';
 // that returns defaultStreamHandler itself causes SSR to return no Response.
 const handler = createStartHandler({ handler: defaultStreamHandler });
 
+// Bump this identifier for every production repair so the deployed Worker can
+// be distinguished from stale Cloudflare deployments and cached frontend builds.
+export const AUCTION_BUILD_ID = '2026-12-28-live-bid-cards-timer-r3';
+
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), {
         status,
@@ -29,6 +33,14 @@ function realtimeRoomState(room) {
 export default {
     async fetch(request, workerEnv, ctx) {
         const url = new URL(request.url);
+        if (url.pathname === '/api/version') {
+            return json({
+                app: 'Cricket Auction Arena',
+                build: AUCTION_BUILD_ID,
+                worker: AUCTION_BUILD_ID,
+                timestamp: '2026-12-28',
+            });
+        }
         const match = url.pathname.match(/^\/api\/rooms\/([A-Z0-9]{4,12})\/live$/i);
         if (match) {
             if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
@@ -126,6 +138,10 @@ export class RoomRealtimeDurableObject {
                 } else if (room.status === 'AUCTION_LIVE' && ['live', 'sealed'].includes(room.current_lot_status) && deadline > Date.now()) {
                     await this.state.storage.setAlarm(deadline);
                 } else if (room.status === 'AUCTION_LIVE' && ['live', 'sealed'].includes(room.current_lot_status) && deadline > 0 && deadline <= Date.now()) {
+                    // Do not rely on a connected browser to settle an expired lot.
+                    // Re-arm the alarm so the server completes settlement after
+                    // reconnects, tab closures, or missed client events.
+                    await this.state.storage.setAlarm(Date.now() + 100);
                     server.send(JSON.stringify({ type: 'lot_expired', serverNow: Date.now(), room: { room_code: roomCode, status: room.status, current_lot_status: room.current_lot_status, lot_ends_at: deadline } }));
                 }
             }

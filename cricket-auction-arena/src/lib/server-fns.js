@@ -529,13 +529,18 @@ export const getRoomState = createServerFn({ method: "POST" })
             let timerPatch = null;
             if (storedDeadline > 0 && normalizedDeadline !== storedDeadline) {
                 timerPatch = { lot_ends_at: normalizedDeadline };
-            } else if (storedDeadline <= 0 && Number(room.current_high_bid || 0) <= 0) {
+            } else if (storedDeadline <= 0) {
+                // An active lot with a missing deadline is unrecoverable by the
+                // countdown alone. Older room records can have bids but no
+                // lot_ends_at; repair those too instead of leaving the lot at 0s.
+                // This CAS runs once, so concurrent viewers cannot keep restarting
+                // the clock. Existing non-zero/expired deadlines are never reset.
                 const serverNow = Date.now();
                 timerPatch = {
                     lot_ends_at: room.auction_type === "sealed"
                         ? serverNow + Math.max(1, Number(room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds)) * 1000
                         : getInitialOpenBidDeadline(serverNow),
-                    lot_started_at: serverNow,
+                    lot_started_at: Number(room.lot_started_at || serverNow),
                     timer_state: "running",
                 };
             }
@@ -912,6 +917,9 @@ export const placeBid = createServerFn({ method: 'POST' })
                         basePrice,
                         submittedBid: acceptedAmount,
                         configuredIncrement: increment,
+                        baseBidIncrement: room.base_bid_increment ?? null,
+                        minimumCustomBidIncrement: room.minimum_custom_bid_increment ?? null,
+                        legacyBidIncrement: room.bid_increment ?? null,
                         referenceAmount: validation.reference,
                         difference: Number((acceptedAmount - validation.reference).toFixed(2)),
                         currency: "INR whole rupees; validator converts to integer paise",
