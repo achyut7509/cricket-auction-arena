@@ -48,7 +48,8 @@ export function BidConsole({
     const closed = !isLive || !timerStarted || remaining <= 0;
     const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
     const holdsAllowed = Math.max(0, Number(room?.bidder_hold_count || 0));
-    const holdsRemaining = Math.max(0, holdsAllowed - Number(me?.holds_used || 0));
+    const holdsUsed = Math.max(0, Number(room?.lot_holds_used || 0));
+    const holdsRemaining = Math.max(0, holdsAllowed - holdsUsed);
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
         const bidAmount = Math.round(Number(value));
@@ -111,8 +112,8 @@ export function BidConsole({
                         <p className="mt-1.5 text-[11px] text-muted-foreground">One bid per player · base {formatInr(basePrice)} · your ceiling {formatInr(maxBid)}</p>
                         {holdsAllowed > 0 ? (
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                                <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
-                                <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
+                                <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Player holds: {holdsUsed}/{holdsAllowed} used · 15s each</div>
+                                <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || room.status === "AUCTION_HELD" || !onUseHold} onClick={onUseHold}>Use hold</Button>
                             </div>
                         ) : null}
                     </>
@@ -193,8 +194,8 @@ export function BidConsole({
 
             {!isSpectator && holdsAllowed > 0 ? (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
-                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
+                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Player holds: {holdsUsed}/{holdsAllowed} used · 15s each</div>
+                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || room.status === "AUCTION_HELD" || !onUseHold} onClick={onUseHold}>Use hold</Button>
                 </div>
             ) : null}
 

@@ -16,8 +16,9 @@ export function getRoomBidIncrement(room) {
         room?.base_bid_increment ?? room?.minimum_custom_bid_increment ?? room?.bid_increment ?? 5,
     );
 }
-export function getInitialOpenBidDeadline(serverNow) {
-    return Number(serverNow) + OPEN_BID_TIMER_SECONDS * 1000;
+export function getInitialOpenBidDeadline(serverNow, durationSeconds = OPEN_BID_TIMER_SECONDS) {
+    const duration = Math.min(300, Math.max(5, Number(durationSeconds) || OPEN_BID_TIMER_SECONDS));
+    return Number(serverNow) + duration * 1000;
 }
 /** Convert a rupee amount to integer paise without floating-point arithmetic.
  * D1 currently stores/display amounts in whole rupees; using paise internally
@@ -132,8 +133,8 @@ export function isFinalRequiredSlot(minSquadSize, playersCount) {
 }
 
 /** Preserve the server deadline except for an accepted bid in the final window.
- * The final-window rule is deadline = acceptance time + 15 seconds (not the
- * previous deadline + 15 seconds). Rejected bids never call this helper.
+ * Every accepted bid with <=15 seconds remaining adds exactly 15 seconds to
+ * the existing deadline. Rejected bids never call this helper.
  */
 export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thresholdSeconds = 15) {
     const end = Number(currentEndsAt) || 0;
@@ -142,6 +143,6 @@ export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thr
     const extension = Math.max(0, Number(extensionSeconds) || 0);
     const thresholdMs = Math.max(0, Number(thresholdSeconds) || 0) * 1000;
     return remaining > 0 && remaining <= thresholdMs && extension > 0
-        ? serverNow + extension * 1000
+        ? end + extension * 1000
         : end;
 }

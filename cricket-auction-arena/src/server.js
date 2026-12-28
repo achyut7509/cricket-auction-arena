@@ -8,7 +8,7 @@ const handler = createStartHandler({ handler: defaultStreamHandler });
 
 // Bump this identifier for every production repair so the deployed Worker can
 // be distinguished from stale Cloudflare deployments and cached frontend builds.
-export const AUCTION_BUILD_ID = '2026-12-28-live-bid-cards-timer-r3';
+export const AUCTION_BUILD_ID = '2026-12-28-dashboard-timer-shared-holds-r4';
 
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), {
@@ -24,7 +24,7 @@ function realtimeRoomState(room) {
         'current_lot_name', 'current_lot_base', 'current_high_bid', 'current_high_bidder_id',
         'current_high_bidder_name', 'bid_count', 'lot_ends_at', 'hold_ends_at', 'paused_remaining',
         'auction_version', 'lot_seq', 'sold_count', 'unsold_count', 'pool_size', 'event_sequence',
-        'last_bid_extended_at', 'timer_extension_count', 'base_bid_increment', 'minimum_custom_bid_increment', 'bid_increment', 'custom_bidding_enabled', 'unsold_round_started',
+        'last_bid_extended_at', 'timer_extension_count', 'lot_holds_used', 'bidder_hold_count', 'bidder_hold_seconds', 'base_bid_increment', 'minimum_custom_bid_increment', 'bid_increment', 'custom_bidding_enabled', 'unsold_round_started',
         'last_sold_name', 'last_sold_price', 'last_sold_to',
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));

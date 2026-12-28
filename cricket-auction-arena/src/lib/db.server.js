@@ -168,8 +168,8 @@ export function entityStore(database = null) {
           ...patch,
           // The D1 transaction owns the authoritative extension decision. A bid
           // above 15s preserves the original deadline; a valid bid in the final
-          // 15 seconds moves the deadline to acceptance time + 15 seconds.
-          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
+          // 15 seconds adds exactly 15 seconds to the existing deadline.
+          lot_ends_at: extendFinalWindow ? previousDeadline + 15_000 : previousDeadline,
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
           lot_seq: Number(expectedLotSeq) + 1,
@@ -186,7 +186,7 @@ export function entityStore(database = null) {
             AND COALESCE(CAST(json_extract(data, '$.auction_version') AS INTEGER),0)=?
             AND json_extract(data, '$.status')='AUCTION_LIVE'
             AND json_extract(data, '$.current_lot_status')='live'
-            AND COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)>?
+            AND CASE WHEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)<1000000000000 THEN COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)*1000 ELSE COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0) END>?
             AND NOT EXISTS (
               SELECT 1 FROM entity_auctionbid b
               WHERE json_extract(b.data, '$.room_id')=?

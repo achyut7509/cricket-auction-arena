@@ -47,7 +47,7 @@ function DashboardPage() {
             <PageHeader
                 eyebrow="Your arena"
                 title="Dashboard"
-                description="Every room you host or bid in, with the squads and match record that came out of it."
+                description="Track completed auctions and monitor live bidding, team spending and player activity."
                 actions={
                     <>
                         <Button asChild variant="outline" size="sm"><Link to="/join">Join with code</Link></Button>
@@ -61,9 +61,9 @@ function DashboardPage() {
                     <>
                         <StatTile label="Auctions" value={stats.auctions} icon={Gavel} />
                         <StatTile label="Active rooms" value={stats.active} icon={Activity} accent />
-                        <StatTile label="Matches" value={stats.matches} icon={Trophy} />
-                        <StatTile label="Won / lost" value={`${stats.wins} / ${stats.losses}`} icon={Trophy} />
-                        <StatTile label="Purse spent" value={<Credits value={stats.purseSpent} />} icon={Coins} />
+                        <StatTile label="Completed auctions" value={stats.completed} icon={Trophy} />
+                        <StatTile label="Live auctions" value={stats.live} icon={Activity} accent />
+                        <StatTile label="Live purse spent" value={<Credits value={stats.livePurseSpent} />} icon={Coins} />
                     </>
                 ) : (
                     Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[86px] rounded-xl" />)
