@@ -1911,19 +1911,6 @@ export const getMyDashboard = createServerFn({ method: "POST" })
             : { items: [] };
         const liveParticipants = participantPage.items || participantPage;
 
-        const myParticipantIds = mine.map((m) => m.id);
-        const points = myParticipantIds.length
-            ? ((await db.entities.PointsTable.filter({ participant_id: { $in: myParticipantIds } }, { limit: 200 })).items || [])
-            : [];
-        const squads = myParticipantIds.length
-            ? ((await db.entities.TeamSquad.filter({ participant_id: { $in: myParticipantIds } }, { limit: 400 })).items || [])
-            : [];
-        const events = roomIds.length
-            ? ((await db.entities.AuctionEvent.filter({ room_id: { $in: roomIds } }, { sort: "-created_date", limit: 12 })).items || [])
-            : [];
-
-        const best = points.slice().sort((a, b) => (b.wins || 0) - (a.wins || 0))[0] || null;
-        const priciest = squads.slice().sort((a, b) => (b.purchase_price || 0) - (a.purchase_price || 0))[0] || null;
         const liveRoomStatuses = ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"];
         const liveRoomIds = new Set(rooms.filter((r) => liveRoomStatuses.includes(r.status)).map((r) => r.id));
         // Purchase spending is derived from persisted purse transactions, not
@@ -1975,7 +1962,7 @@ export const getMyDashboard = createServerFn({ method: "POST" })
                             purse_spent: spentByParticipant.get(byRoom.get(r.id).id) || 0,
                         } : null,
                         isMyParticipation: participatedRoomIds.has(r.id),
-                        live: ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(r.status),
+                        live: liveRoomStatuses.includes(r.status),
                         live_team_count: teams.length,
                         live_total_spent: teams.reduce((sum, team) => sum + team.purse_spent, 0),
                         live_teams: teams,
@@ -1983,19 +1970,9 @@ export const getMyDashboard = createServerFn({ method: "POST" })
                 })
                 .sort((a, b) => new Date(b.created_date) - new Date(a.created_date)),
             stats: {
-                auctions: rooms.length,
-                active: rooms.filter((r) => ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(r.status)).length,
                 completed: completedAuctionCount,
                 live: rooms.filter((r) => liveRoomStatuses.includes(r.status) && participatedRoomIds.has(r.id)).length,
-                liveTeams: liveParticipants.filter((participant) => liveRoomIds.has(participant.room_id) && !participant.is_spectator && participant.participant_role !== "spectator").length,
-                // Retain the supporting squad-book metrics shown below the dashboard tiles.
-                squadsBuilt: mine.reduce((sum, participant) => sum + Number(participant.players_count || 0), 0),
-                highestPurchase: mine.reduce((sum, participant) => Math.max(sum, Number(participant.highest_purchase || 0)), 0),
-                bestTeam: best?.team_name || "—",
-                mostValuable: priciest ? { name: priciest.player_name, price: priciest.purchase_price } : null,
-                purseSpent: mine.reduce((sum, participant) => sum + Number(participant.purse_spent || 0), 0),
             },
-            events,
         };
     });
 
