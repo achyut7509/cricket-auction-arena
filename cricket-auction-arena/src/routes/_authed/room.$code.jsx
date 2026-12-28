@@ -214,7 +214,7 @@ function AuctionView({
                             <BidConsole
                                 room={room} me={me} maxBid={maxBid} nextMin={nextMinBid} remaining={remaining}
                                 onBid={onBid} onSealedBid={onSealedBid} onUseHold={onUseHold} mySealedBid={mySealedBid}
-                                busy={!!busy} isLive={isLive}
+                                busy={!!busy} isLive={isLive} holdRemaining={holdRemaining}
                             />
                         ) : null}
                     </PlayerLotCard>

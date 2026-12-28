@@ -16,7 +16,7 @@ function formatInr(value) {
 
 export function BidConsole({
     room, me, maxBid, nextMin, remaining, onBid, onSealedBid,
-    onUseHold, mySealedBid, busy, isLive,
+    onUseHold, mySealedBid, busy, isLive, holdRemaining = 0,
 }) {
     const increment = getRoomBidIncrement(room);
     const currentBid = Number(room?.current_high_bid || 0);
@@ -47,8 +47,9 @@ export function BidConsole({
     const timerStarted = Number(room?.lot_ends_at || 0) > 0;
     const closed = !isLive || !timerStarted || remaining <= 0;
     const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
-    const holdsAllowed = Math.max(0, Number(room?.bidder_hold_count || 0));
-    const holdsRemaining = Math.max(0, holdsAllowed - Number(me?.holds_used || 0));
+    const holdsAllowed = Math.min(3, Math.max(0, Number(room?.bidder_hold_count || 0)));
+    const holdsUsed = Math.max(0, Number(room?.lot_holds_used || 0));
+    const holdsRemaining = Math.max(0, holdsAllowed - holdsUsed);
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
         const bidAmount = Math.round(Number(value));
@@ -111,8 +112,8 @@ export function BidConsole({
                         <p className="mt-1.5 text-[11px] text-muted-foreground">One bid per player · base {formatInr(basePrice)} · your ceiling {formatInr(maxBid)}</p>
                         {holdsAllowed > 0 ? (
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                                <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
-                                <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
+                                <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Holds used: {holdsUsed}/{holdsAllowed} · Remaining: {holdsRemaining} · 15s each</div>
+                                <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || room.status === "AUCTION_HELD" || !onUseHold} onClick={onUseHold}>HOLD</Button>
                             </div>
                         ) : null}
                     </>
@@ -193,8 +194,8 @@ export function BidConsole({
 
             {!isSpectator && holdsAllowed > 0 ? (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
-                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
+                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Holds used: {holdsUsed}/{holdsAllowed} · Remaining: {holdsRemaining} · 15s each</div>
+                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || room.status === "AUCTION_HELD" || !onUseHold} onClick={onUseHold}>HOLD</Button>
                 </div>
             ) : null}
 
@@ -202,7 +203,8 @@ export function BidConsole({
             {!squadFull && nextMin > maxBid ? <p className="mt-2 text-[11px] text-destructive">Not enough purse left to bid and still fill your squad.</p> : null}
             {!me ? <p className="mt-2 text-[11px] text-muted-foreground">Join the room to bid.</p> : null}
             {isSpectator ? <p className="mt-2 text-[11px] text-muted-foreground">Spectator view — bidding is disabled.</p> : null}
-            {room.status === "AUCTION_HELD" ? <p className="mt-2 text-[11px] text-accent">Bidding is temporarily paused by an auction hold.</p> : null}
+            {room.status === "AUCTION_HELD" ? <p className="mt-2 text-[11px] text-accent">HOLD active — {room.active_hold_by || "A participating team"} requested it. Bidding resumes in {Math.max(0, Math.ceil(holdRemaining / 1000))}s.</p> : null}
+            {holdsAllowed > 0 && holdsRemaining === 0 ? <p className="mt-2 text-[11px] text-muted-foreground">All holds for this player have been used.</p> : null}
         </div>
     );
 }
