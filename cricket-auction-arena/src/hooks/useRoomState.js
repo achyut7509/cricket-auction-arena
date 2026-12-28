@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { getRoomState, settleLot } from "@/lib/server-fns";
-import { getNextMinimumBid } from "@/lib/bid-rules";
+import { getNextMinimumBid, getRoomBidIncrement } from "@/lib/bid-rules";
 
 /**
  * Server-authoritative room snapshot, polled so all ten bidders converge on the
@@ -111,7 +111,7 @@ export function useRoomState(code) {
                         nextMinBid: getNextMinimumBid(
                             message.room.current_high_bid ?? previous.room.current_high_bid ?? 0,
                             message.room.current_lot_base ?? previous.room.current_lot_base ?? 0,
-                            message.room.base_bid_increment ?? previous.room.base_bid_increment ?? 5,
+                            getRoomBidIncrement({ ...previous.room, ...message.room }),
                         ),
                         highestBidder: Object.prototype.hasOwnProperty.call(message, "highestBidder")
                             ? message.highestBidder : previous.highestBidder,

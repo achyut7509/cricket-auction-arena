@@ -20,7 +20,7 @@ function realtimeRoomState(room) {
         'current_lot_name', 'current_lot_base', 'current_high_bid', 'current_high_bidder_id',
         'current_high_bidder_name', 'bid_count', 'lot_ends_at', 'hold_ends_at', 'paused_remaining',
         'auction_version', 'lot_seq', 'sold_count', 'unsold_count', 'pool_size', 'event_sequence',
-        'last_bid_extended_at', 'timer_extension_count', 'base_bid_increment', 'unsold_round_started',
+        'last_bid_extended_at', 'timer_extension_count', 'base_bid_increment', 'minimum_custom_bid_increment', 'bid_increment', 'custom_bidding_enabled', 'unsold_round_started',
         'last_sold_name', 'last_sold_price', 'last_sold_to',
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
