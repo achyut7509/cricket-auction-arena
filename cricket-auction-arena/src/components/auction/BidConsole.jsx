@@ -18,9 +18,10 @@ export function BidConsole({
     room, me, maxBid, nextMin, remaining, onBid, onSealedBid,
     onUseHold, mySealedBid, busy, isLive, holdRemaining = 0,
 }) {
-    const increment = getRoomBidIncrement(room);
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
+    // Resolve increment from room config (flat or tiered schedule) at the current reference.
+    const increment = getRoomBidIncrement(room, currentBid > 0 ? currentBid : basePrice);
     const [amount, setAmount] = useState(nextMin || basePrice || 0);
     const [customAmount, setCustomAmount] = useState("");
     const [customError, setCustomError] = useState("");
@@ -32,13 +33,13 @@ export function BidConsole({
     }, [nextMin, currentBid, basePrice]);
 
     const quickBidCards = useMemo(
-        () => getQuickBidCards(currentBid, basePrice, increment),
-        [currentBid, basePrice, increment],
+        () => getQuickBidCards(currentBid, basePrice, room),
+        [currentBid, basePrice, room],
     );
     const availableQuickBidCount = quickBidCards.filter((card) => card.amount >= nextMin && card.amount <= maxBid).length;
-    const customMinimum = getNextMinimumBid(currentBid, basePrice, increment);
+    const customMinimum = getNextMinimumBid(currentBid, basePrice, room);
     const customValidation = customAmount.trim() && Number.isSafeInteger(Number(customAmount))
-        ? getBidIncrementValidation(Number(customAmount), currentBid, basePrice, increment)
+        ? getBidIncrementValidation(Number(customAmount), currentBid, basePrice, room)
         : null;
 
     const squadFull = me ? (me.players_count || 0) >= room.squad_size : false;
@@ -72,9 +73,9 @@ export function BidConsole({
             setCustomError("Enter a positive whole-rupee amount.");
             return;
         }
-        const validation = getBidIncrementValidation(entered, currentBid, basePrice, increment);
+        const validation = getBidIncrementValidation(entered, currentBid, basePrice, room);
         if (!validation.valid) {
-            setCustomError(`Enter ${formatInr(validation.minimum)} or a higher amount in exact ${formatInr(increment)} increments from ${formatInr(validation.reference)}.`);
+            setCustomError(`Enter ${formatInr(validation.minimum)} or a higher amount in exact ${formatInr(validation.increment)} increments from ${formatInr(validation.reference)}.`);
             return;
         }
         if (entered > maxBid) {

@@ -111,7 +111,7 @@ export function useRoomState(code) {
                         nextMinBid: getNextMinimumBid(
                             message.room.current_high_bid ?? previous.room.current_high_bid ?? 0,
                             message.room.current_lot_base ?? previous.room.current_lot_base ?? 0,
-                            getRoomBidIncrement({ ...previous.room, ...message.room }),
+                            { ...previous.room, ...message.room },
                         ),
                         highestBidder: Object.prototype.hasOwnProperty.call(message, "highestBidder")
                             ? message.highestBidder : previous.highestBidder,

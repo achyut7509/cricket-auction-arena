@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS } from "../src/lib/bid-rules.js";
+import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, resolveIncrementForAmount, parseBidIncrementSchedule } from "../src/lib/bid-rules.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -204,4 +204,53 @@ test("host-configured open timer is used for the initial lot deadline", () => {
     assert.equal(getInitialOpenBidDeadline(1_000, 60), 61_000);
     assert.equal(getInitialOpenBidDeadline(1_000, 80), 81_000);
     assert.equal(getInitialOpenBidDeadline(1_000, 100), 101_000);
+});
+
+test("tiered schedule resolves increment by current bid band", () => {
+    const room = {
+        base_bid_increment: 5,
+        bid_increment_schedule: [
+            { upTo: 50, increment: 5 },
+            { upTo: 100, increment: 10 },
+            { upTo: 200, increment: 20 },
+            { upTo: null, increment: 25 },
+        ],
+    };
+    assert.equal(resolveIncrementForAmount(room, 0), 5);
+    assert.equal(resolveIncrementForAmount(room, 45), 5);
+    assert.equal(resolveIncrementForAmount(room, 50), 10);
+    assert.equal(resolveIncrementForAmount(room, 99), 10);
+    assert.equal(resolveIncrementForAmount(room, 150), 20);
+    assert.equal(resolveIncrementForAmount(room, 250), 25);
+});
+
+test("tiered schedule drives next minimum and validation", () => {
+    const room = {
+        base_bid_increment: 5,
+        bid_increment_schedule: [
+            { upTo: 50, increment: 5 },
+            { upTo: 100, increment: 10 },
+            { upTo: null, increment: 25 },
+        ],
+    };
+    assert.equal(getNextMinimumBid(45, 20, room), 50);
+    assert.equal(getNextMinimumBid(50, 20, room), 60);
+    assert.equal(getBidIncrementValidation(60, 50, 20, room).valid, true);
+    assert.equal(getBidIncrementValidation(55, 50, 20, room).valid, false);
+    assert.equal(getBidIncrementValidation(20, 0, 20, room).valid, true);
+});
+
+test("flat increment still works when schedule is absent", () => {
+    const room = { base_bid_increment: 7 };
+    assert.equal(resolveIncrementForAmount(room, 100), 7);
+    assert.equal(getNextMinimumBid(14, 7, room), 21);
+    assert.equal(getBidIncrementValidation(21, 14, 7, room).valid, true);
+    assert.equal(getBidIncrementValidation(20, 14, 7, room).valid, false);
+});
+
+test("parseBidIncrementSchedule rejects invalid rows", () => {
+    assert.equal(parseBidIncrementSchedule(null), null);
+    assert.equal(parseBidIncrementSchedule([]), null);
+    assert.equal(parseBidIncrementSchedule([{ upTo: 50, increment: 0 }]), null);
+    assert.ok(parseBidIncrementSchedule([{ upTo: 50, increment: 5 }]));
 });

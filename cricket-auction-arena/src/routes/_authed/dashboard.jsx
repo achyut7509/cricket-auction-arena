@@ -167,10 +167,26 @@ function DashboardPage() {
                                     />
                                     <LiveMetric
                                         label="Remaining squad slots"
-                                        value={Math.max(
-                                            0,
-                                            Number(room.squad_size || 0) - Number(room.me?.players_count || 0)
-                                        )}
+                                        value={
+                                            room.me?.remaining_squad_slots
+                                            ?? Math.max(0, Number(room.max_squad_size || room.squad_size || 0) - Number(room.me?.players_count || 0))
+                                        }
+                                    />
+                                    <LiveMetric
+                                        label="Squad completion"
+                                        value={`${room.me?.squad_completion_pct ?? 0}%`}
+                                    />
+                                    <LiveMetric
+                                        label="Average purchase"
+                                        value={<Credits value={room.me?.average_purchase ?? 0} />}
+                                    />
+                                    <LiveMetric
+                                        label="Highest purchase"
+                                        value={<Credits value={room.me?.highest_purchase ?? 0} />}
+                                    />
+                                    <LiveMetric
+                                        label="Lowest purchase"
+                                        value={<Credits value={room.me?.lowest_purchase ?? 0} />}
                                     />
                                     <LiveMetric label="Participating teams" value={room.live_team_count} />
                                     <LiveMetric

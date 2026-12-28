@@ -34,15 +34,16 @@ export function priceTier(score) {
     return "Development";
 }
 
-export function bidIncrement(current) {
-    if (current < 100) return 5;
-    if (current < 200) return 10;
-    if (current < 400) return 20;
-    return 25;
+/** @deprecated Prefer getRoomBidIncrement / getNextMinimumBid from bid-rules.js.
+ * These wrappers ignore hardcoded tiers so host configuration is never overridden. */
+export function bidIncrement(_current, configuredIncrement = 5) {
+    const value = Number(configuredIncrement);
+    return Number.isFinite(value) && value > 0 ? value : 5;
 }
 
-export function nextMinBid(currentBid, basePrice) {
-    return currentBid > 0 ? currentBid + bidIncrement(currentBid) : basePrice;
+export function nextMinBid(currentBid, basePrice, configuredIncrement = 5) {
+    const increment = bidIncrement(currentBid, configuredIncrement);
+    return currentBid > 0 ? currentBid + increment : basePrice;
 }
 
 /** Highest amount a team may spend and still afford to fill its remaining slots. */

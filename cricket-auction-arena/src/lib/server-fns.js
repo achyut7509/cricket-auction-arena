@@ -222,6 +222,12 @@ export const createRoom = createServerFn({ method: "POST" })
         playerSelection: z.enum(["all", "manual"]).default("all"),
         selectedPlayerIds: z.array(z.string()).default([]),
         baseBidIncrement: z.number().int().min(1).max(1000000).default(5),
+        // Optional tiered increment schedule. When provided, overrides flat baseBidIncrement
+        // for next-bid calculation. Example: [{ upTo: 50, increment: 5 }, { upTo: 100, increment: 10 }, { upTo: null, increment: 25 }]
+        bidIncrementSchedule: z.array(z.object({
+            upTo: z.number().positive().nullable().optional(),
+            increment: z.number().int().positive(),
+        })).optional().default([]),
         allowedBidMultipliers: z.array(z.number().positive()).default([1, 2, 3, 5, 10]),
         allInEnabled: z.boolean().default(true),
         countdownExtensionSeconds: z.number().min(0).max(120).default(15),
@@ -305,9 +311,14 @@ export const createRoom = createServerFn({ method: "POST" })
             min_player_price: data.minPlayerPrice,
             auto_nominate: data.autoNominate,
             base_bid_increment: data.baseBidIncrement,
+            bid_increment_schedule: Array.isArray(data.bidIncrementSchedule) && data.bidIncrementSchedule.length
+                ? data.bidIncrementSchedule
+                : null,
             allowed_bid_multipliers: data.allowedBidMultipliers,
             all_in_enabled: data.allInEnabled,
-            countdown_extension_seconds: data.auctionType === "open" ? 15 : data.countdownExtensionSeconds,
+            countdown_extension_seconds: data.auctionType === "open"
+                ? Number(data.countdownExtensionSeconds || 15)
+                : data.countdownExtensionSeconds,
             custom_bidding_enabled: data.customBiddingEnabled,
             flexible_custom_bidding: data.flexibleCustomBidding,
             minimum_custom_bid_increment: data.minimumCustomBidIncrement,
@@ -699,7 +710,7 @@ export const getRoomState = createServerFn({ method: "POST" })
             events,
             poolStats,
             mySealedBid,
-            nextMinBid: getNextMinimumBid(room.current_high_bid || 0, room.current_lot_base || 0, getRoomBidIncrement(room)),
+            nextMinBid: getNextMinimumBid(room.current_high_bid || 0, room.current_lot_base || 0, room),
             maxBid,
         };
     });
@@ -894,10 +905,12 @@ export const placeBid = createServerFn({ method: 'POST' })
             const maximumCalculation = await calculateMaximumBid(db, room, me);
             if (maximumCalculation.insufficientPool) return { ok: false, error: 'There are not enough eligible players left to complete the mandatory squad.', insufficientPool: true };
             cap = maximumCalculation.amount;
-            const increment = getRoomBidIncrement(room);
             const currentBid = Number(room.current_high_bid || 0);
             const basePrice = Number(room.current_lot_base || 0);
-            const minimum = getNextMinimumBid(currentBid, basePrice, increment);
+            // Pass the full room so tiered schedules (when configured) resolve
+            // the effective increment from the current high-bid band.
+            const increment = getRoomBidIncrement(room, currentBid > 0 ? currentBid : basePrice);
+            const minimum = getNextMinimumBid(currentBid, basePrice, room);
             const finalRequiredSlot = isFinalRequiredSlot(room.min_squad_size || room.squad_size, me.players_count);
 
             if (data.allIn) {
@@ -907,12 +920,10 @@ export const placeBid = createServerFn({ method: 'POST' })
             } else {
                 if (data.customBid && !room.custom_bidding_enabled) return { ok: false, error: 'Custom bidding is disabled for this auction.' };
                 // Quick-card clicks are exact bids: never silently round or promote a stale amount.
-                // Only the explicit custom-bid path may normalize a typed value upward.
-                // Custom bids are validated exactly as entered. Never round an
-                // invalid amount upward: the participant must explicitly submit
-                // a legal amount based on the latest accepted bid.
+                // Custom bids are validated exactly as entered against the host-configured
+                // increment ladder (flat or tiered). Never round an invalid amount upward.
                 acceptedAmount = Number(data.amount);
-                const validation = getBidIncrementValidation(acceptedAmount, currentBid, basePrice, increment);
+                const validation = getBidIncrementValidation(acceptedAmount, currentBid, basePrice, room);
                 if (!validation.valid) {
                     console.warn("auction_bid_rejected", {
                         roomId: room.id,
@@ -925,16 +936,13 @@ export const placeBid = createServerFn({ method: 'POST' })
                         baseBidIncrement: room.base_bid_increment ?? null,
                         minimumCustomBidIncrement: room.minimum_custom_bid_increment ?? null,
                         legacyBidIncrement: room.bid_increment ?? null,
+                        bidIncrementSchedule: room.bid_increment_schedule ?? null,
                         referenceAmount: validation.reference,
                         difference: Number((acceptedAmount - validation.reference).toFixed(2)),
-                        currency: "INR whole rupees; validator converts to integer paise",
                         reason: validation.reason,
                         serverTimestamp: now,
                         remainingTimerMs: Number(room.lot_ends_at || 0) - now,
                     });
-                    // A card can be stale even when its amount is above the new
-                    // minimum but no longer lies on the new increment ladder.
-                    // Distinguish that race from a genuinely malformed custom bid.
                     const snapshotChanged = data.expectedCurrentBid !== undefined
                         && Number(data.expectedCurrentBid) !== currentBid;
                     const stale = validation.reason === "stale_bid" || snapshotChanged;
@@ -943,17 +951,24 @@ export const placeBid = createServerFn({ method: 'POST' })
                         stale,
                         error: stale
                             ? `The auction price changed after these cards were displayed. Current bid is ${currentBid}; latest minimum is ${minimum}. The cards have been refreshed.`
-                            : `Bid does not follow the configured increment of ${increment}. The reference amount is ${validation.reference}; valid bids must increase by exact multiples of ${increment}.`,
+                            : `Bid does not follow the configured increment of ${validation.increment}. The reference amount is ${validation.reference}; valid bids must increase by exact multiples of ${validation.increment}.`,
                         currentBid,
                         currentBidderId: room.current_high_bidder_id || "",
                         currentBidderName: room.current_high_bidder_name || "",
                         minimum,
                         correctedAmount: minimum,
-                        increment,
+                        increment: validation.increment,
                     };
                 }
             }
-            if (acceptedAmount > cap) return { ok: false, error: `Your next valid bid is ${acceptedAmount}, but your maximum affordable bid is ${cap}.`, maximum: cap, minimum };
+            if (acceptedAmount > cap) {
+                return {
+                    ok: false,
+                    error: `Your next valid bid is ${acceptedAmount}, but your maximum affordable bid is ${cap}.`,
+                    maximum: cap,
+                    minimum,
+                };
+            }
 
             const recent = [...(room.recent_bids || []), { amount: acceptedAmount, team: me.team_name, at: now }].slice(-12);
             acceptedBidRow = {
@@ -994,7 +1009,12 @@ export const placeBid = createServerFn({ method: 'POST' })
             highestBidder: { id: me.id, display_name: me.display_name, team_name: me.team_name, avatar: me.avatar || '' },
             event: bidEvent,
         }).catch(() => {});
-        return { ok: true, acceptedAmount, adjusted: acceptedAmount !== data.amount, minimum: getNextMinimumBid(acceptedAmount, room.current_lot_base || 0, getRoomBidIncrement(room)) };
+        return {
+            ok: true,
+            acceptedAmount,
+            adjusted: acceptedAmount !== data.amount,
+            minimum: getNextMinimumBid(acceptedAmount, room.current_lot_base || 0, { ...room, current_high_bid: acceptedAmount }),
+        };
     });
 
 export const submitSealedBid = createServerFn({ method: "POST" })
@@ -1920,13 +1940,19 @@ export const getMyDashboard = createServerFn({ method: "POST" })
             : { items: [] };
         const purseTransactions = purseTransactionPage.items || purseTransactionPage;
         const spentByParticipant = new Map();
+        const purchasesByParticipant = new Map(); // participant_id -> number[] of purchase prices
         const seenPurchases = new Set();
         for (const transaction of purseTransactions) {
             const uniquePurchase = `${transaction.room_id}:${transaction.participant_id}:${transaction.player_key}`;
             if (seenPurchases.has(uniquePurchase)) continue;
             seenPurchases.add(uniquePurchase);
+            const amount = Number(transaction.amount || 0);
             spentByParticipant.set(transaction.participant_id,
-                (spentByParticipant.get(transaction.participant_id) || 0) + Number(transaction.amount || 0));
+                (spentByParticipant.get(transaction.participant_id) || 0) + amount);
+            if (!purchasesByParticipant.has(transaction.participant_id)) {
+                purchasesByParticipant.set(transaction.participant_id, []);
+            }
+            purchasesByParticipant.get(transaction.participant_id).push(amount);
         }
         // A completed auction counts only when this user has a real bidder
         // participant record for it. Hosted-only and spectator-only rooms do not count.
@@ -1952,15 +1978,34 @@ export const getMyDashboard = createServerFn({ method: "POST" })
                             purse_spent: spentByParticipant.get(participant.id) || 0,
                             purse_remaining: Number(participant.purse_remaining || 0),
                             players_count: Number(participant.players_count || 0),
-                            squad_size: Number(r.squad_size || 11),
+                            squad_size: Number(r.max_squad_size || r.squad_size || 11),
                         }))
                         .sort((a, b) => b.purse_spent - a.purse_spent);
+
+                    let mePayload = null;
+                    if (byRoom.has(r.id)) {
+                        const participant = byRoom.get(r.id);
+                        const spent = spentByParticipant.get(participant.id) || 0;
+                        const prices = purchasesByParticipant.get(participant.id) || [];
+                        const playersCount = Number(participant.players_count || 0);
+                        const maxSquad = Number(r.max_squad_size || r.squad_size || 11);
+                        const minSquad = Number(r.min_squad_size || r.squad_size || 11);
+                        const remainingSlots = Math.max(0, maxSquad - playersCount);
+                        mePayload = {
+                            ...participant,
+                            purse_spent: spent,
+                            average_purchase: prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : 0,
+                            highest_purchase: prices.length ? Math.max(...prices) : 0,
+                            lowest_purchase: prices.length ? Math.min(...prices) : 0,
+                            squad_completion_pct: maxSquad > 0 ? Math.min(100, Math.round((playersCount / maxSquad) * 100)) : 0,
+                            remaining_squad_slots: remainingSlots,
+                            min_squad_remaining: Math.max(0, minSquad - playersCount),
+                        };
+                    }
+
                     return {
                         ...r,
-                        me: byRoom.has(r.id) ? {
-                            ...byRoom.get(r.id),
-                            purse_spent: spentByParticipant.get(byRoom.get(r.id).id) || 0,
-                        } : null,
+                        me: mePayload,
                         isMyParticipation: participatedRoomIds.has(r.id),
                         live: liveRoomStatuses.includes(r.status),
                         live_team_count: teams.length,
