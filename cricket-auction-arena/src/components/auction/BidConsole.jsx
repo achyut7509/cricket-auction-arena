@@ -49,12 +49,14 @@ export function BidConsole({
     const leading = me && room?.current_high_bidder_id === me.id;
     const isSpectator = me?.is_spectator || me?.participant_role === "spectator";
     const timerStarted = Number(room?.lot_ends_at || 0) > 0;
-    const closed = !isLive || !timerStarted || remaining <= 0 || holdActive;
-    const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
     const holdState = calculateBidderHoldState(room || {});
     const holdsAllowed = holdState.maximum;
     const holdsRemaining = holdState.remaining;
+    // Resolve hold state before deriving whether bidding is closed. Reading this
+    // const earlier triggers a temporal-dead-zone runtime error in production.
     const holdActive = holdState.active || Number(room?.hold_ends_at || 0) > Date.now();
+    const closed = !isLive || !timerStarted || remaining <= 0 || holdActive;
+    const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
         const bidAmount = Math.round(Number(value));
