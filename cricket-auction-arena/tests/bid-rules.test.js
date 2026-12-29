@@ -68,7 +68,9 @@ test("open-bid lots use the host-configured initial timer", () => {
     assert.equal(getInitialOpenBidDeadline(1_000, 45), 46_000);
     assert.equal(getInitialOpenBidDeadline(1_000, 5), 6_000);
     assert.equal(getInitialOpenBidDeadline(1_000, 120), 121_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 1), 6_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 1), 2_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 180), 181_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 600), 601_000);
 });
 
 test("accepted bids reset to the configured duration outside the final window", () => {
@@ -107,6 +109,8 @@ test("configured reset and anti-sniping timers are independently applied", () =>
     assert.equal(getLotEndAfterBid(originalDeadline, 45_000, 8, 15), 60_000);
     assert.equal(getLotEndAfterBid(originalDeadline, 51_000, 8, 15), 66_000);
     assert.equal(getLotEndAfterBid(66_000, 60_000, 8, 15), 75_000);
+    assert.equal(getLotEndAfterBid(500_000, 200_000, 180, 65), 380_000, "normal bid uses 180s reset");
+    assert.equal(getLotEndAfterBid(260_000, 200_000, 180, 65), 265_000, "bid inside 65s window resets to 65s");
 });
 
 test("increment validation is relative to the latest reference, not zero", () => {

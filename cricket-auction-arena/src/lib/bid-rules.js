@@ -23,7 +23,7 @@ export function getRoomBidIncrement(room) {
 }
 export function getInitialOpenBidDeadline(serverNow, configuredSeconds = OPEN_BID_TIMER_SECONDS) {
     const seconds = Number(configuredSeconds);
-    const safeSeconds = Number.isFinite(seconds) ? Math.min(120, Math.max(5, seconds)) : OPEN_BID_TIMER_SECONDS;
+    const safeSeconds = Number.isFinite(seconds) ? Math.min(600, Math.max(1, seconds)) : OPEN_BID_TIMER_SECONDS;
     return Number(serverNow) + safeSeconds * 1000;
 }
 /** Convert a rupee amount to integer paise without floating-point arithmetic.
@@ -196,8 +196,10 @@ export function getLotEndAfterBid(currentEndsAt, now, resetSeconds = 10, finalWi
     const end = Number(currentEndsAt) || 0;
     const serverNow = Number(now) || 0;
     const remaining = end - serverNow;
-    const reset = Math.min(120, Math.max(3, Number(resetSeconds) || 10));
-    const finalWindow = Math.min(120, Math.max(0, Number(finalWindowSeconds) || 0));
+    const resetValue = Number(resetSeconds);
+    const reset = Number.isFinite(resetValue) ? Math.min(600, Math.max(1, resetValue)) : 10;
+    const finalValue = Number(finalWindowSeconds);
+    const finalWindow = Number.isFinite(finalValue) ? Math.min(600, Math.max(0, finalValue)) : 15;
     const inFinalWindow = remaining > 0 && finalWindow > 0 && remaining <= finalWindow * 1000;
     return serverNow + (inFinalWindow ? finalWindow : reset) * 1000;
 }
