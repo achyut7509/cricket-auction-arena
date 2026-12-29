@@ -50,6 +50,7 @@ export function useRoomState(code) {
                         queue: res.queue ?? prev.queue,
                         mySquad: res.mySquad ?? prev.mySquad,
                         events: res.events ?? prev.events,
+                        analyticsData: res.analyticsData ?? prev.analyticsData,
                     }
                     : res;
             });
@@ -160,11 +161,11 @@ export function useRoomState(code) {
 
     useEffect(() => {
         const room = state?.room;
-        if (!room || room.status !== "AUCTION_HELD" || !state?.isHost || !room.hold_ends_at) return undefined;
+        if (!room || room.status !== "AUCTION_HELD" || !room.hold_ends_at) return undefined;
         const delay = Math.max(0, Number(room.hold_ends_at) - (Date.now() + offsetRef.current));
         const timer = setTimeout(() => refresh(), delay + 100);
         return () => clearTimeout(timer);
-    }, [state?.room?.status, state?.room?.hold_ends_at, state?.isHost, refresh]);
+    }, [state?.room?.status, state?.room?.hold_ends_at, refresh]);
 
     useEffect(() => {
         const reconcile = () => {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
 import { publishRoomUpdate, permanentlyDeleteCompletedAuction } from "@/lib/db.server";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, canDeleteCompletedAuction } from "@/lib/auction-calculations";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteCompletedAuction } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
 const DEFAULTS = {
@@ -57,6 +57,7 @@ function publicRoomState(room) {
         "allowed_bid_multipliers", "minimum_custom_bid_increment", "flexible_custom_bidding", "custom_bidding_enabled",
         "min_player_price", "squad_size", "max_squad_size", "min_squad_size", "all_in_enabled", "lot_started_at", "timer_state", "recent_bids",
         "unsold_round_started", "last_sold_name", "last_sold_price", "last_sold_to",
+        "bidder_hold_enabled", "bidder_hold_count", "bidder_hold_seconds", "current_lot_holds_used", "active_hold_by",
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
 }
@@ -191,6 +192,9 @@ async function openLot(db, room, player, shouldBroadcast = true) {
         settle_token: "",
         last_bid_extended_at: 0,
         timer_extension_count: 0,
+        current_lot_holds_used: 0,
+        hold_ends_at: 0,
+        active_hold_by: "",
         lot_ends_at: deadline,
     };
     const updated = await casRoom(db, room, patch);
@@ -231,8 +235,9 @@ export const createRoom = createServerFn({ method: "POST" })
         customBiddingEnabled: z.boolean().default(true),
         flexibleCustomBidding: z.boolean().default(true),
         minimumCustomBidIncrement: z.number().int().min(1).max(1000000).default(5),
-        bidderHoldCount: z.number().int().min(0).max(10).default(1),
-        bidderHoldSeconds: z.number().int().min(5).max(180).default(15),
+        bidderHoldEnabled: z.boolean().default(true),
+        maxHoldsPerPlayer: z.number().int().min(0).max(10).default(2),
+        holdDurationSeconds: z.number().int().min(5).max(180).default(30),
     }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
@@ -328,8 +333,12 @@ export const createRoom = createServerFn({ method: "POST" })
             custom_bidding_enabled: data.customBiddingEnabled,
             flexible_custom_bidding: data.flexibleCustomBidding,
             minimum_custom_bid_increment: data.minimumCustomBidIncrement,
-            bidder_hold_count: data.bidderHoldCount,
-            bidder_hold_seconds: data.bidderHoldSeconds,
+            bidder_hold_enabled: data.bidderHoldEnabled,
+            bidder_hold_count: data.maxHoldsPerPlayer,
+            bidder_hold_seconds: data.holdDurationSeconds,
+            current_lot_holds_used: 0,
+            active_hold_by: "",
+            hold_ends_at: 0,
             unsold_round_started: false,
             unsold_total_count: 0,
             participant_count: 0,
@@ -574,17 +583,19 @@ export const getRoomState = createServerFn({ method: "POST" })
                 }
             }
         }
-        if (room.status === "AUCTION_HELD" && Number(room.hold_ends_at || 0) > 0 && Number(room.hold_ends_at) <= Date.now()) {
+        if (["AUCTION_LIVE", "AUCTION_HELD"].includes(room.status) && Number(room.hold_ends_at || 0) > 0 && Number(room.hold_ends_at) <= Date.now()) {
             const resumed = await casRoom(db, room, {
                 status: "AUCTION_LIVE",
                 lot_ends_at: Date.now() + Math.max(1000, Number(room.paused_remaining || 1000)),
                 paused_remaining: 0,
                 hold_ends_at: 0,
                 active_hold_by: "",
+                timer_state: "running",
             });
             if (resumed) {
-                await logEvent(db, room.id, "bidder_hold_ended", "Bidder hold ended; auction resumed", "System");
+                await logEvent(db, room.id, "bidder_hold_ended", "Hold period completed. Bidding has resumed.", "System");
                 room = resumed;
+                await publishRoomUpdate(room.room_code, { type: "bidder_hold_ended", refresh: true, room: publicRoomState(room), serverNow: Date.now() }).catch(() => {});
             } else {
                 room = await loadRoom(db, data.roomCode);
             }
@@ -637,6 +648,7 @@ export const getRoomState = createServerFn({ method: "POST" })
         let queue = null;
         let mySquad = null;
         let events = null;
+        let analyticsData = null;
 
         if (changed) {
             if (room.current_lot_key) {
@@ -656,6 +668,32 @@ export const getRoomState = createServerFn({ method: "POST" })
             queue = queuePage.items || queuePage;
             const eventPage = await db.entities.AuctionEvent.filter({ room_id: room.id }, { sort: "-created_date", limit: 15 });
             events = eventPage.items || eventPage;
+            const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { sort: "nomination_order", limit: 5000 });
+            const allPool = poolPage.items || poolPage;
+            const squadRows = [];
+            for (const participant of participants.filter((p) => !p.is_spectator && p.participant_role !== "spectator")) {
+                const teamPage = await db.entities.TeamSquad.filter({ room_id: room.id, participant_id: participant.id }, { sort: "batting_order", limit: 30 });
+                const teamPlayers = teamPage.items || teamPage;
+                squadRows.push({
+                    participant_id: participant.id,
+                    team_name: participant.team_name,
+                    players: teamPlayers.map((squadPlayer) => {
+                        const source = allPool.find((poolPlayer) => poolPlayer.player_key === squadPlayer.player_key) || {};
+                        const safeSquadPlayer = { ...squadPlayer };
+                        delete safeSquadPlayer.user_id;
+                        delete safeSquadPlayer.participant_id;
+                        return { ...source, ...safeSquadPlayer };
+                    }),
+                });
+            }
+            const bidPage = await db.entities.AuctionBid.filter({ room_id: room.id }, { sort: "created_date", limit: 10000 });
+            const safeBids = (bidPage.items || bidPage).map((bid) => ({
+                id: bid.id, player_key: bid.player_key, player_name: bid.player_name,
+                bidder_id: bid.bidder_id, bidder_name: bid.bidder_name, team_name: bid.team_name,
+                bid_amount: bid.bid_amount, bid_sequence: bid.bid_sequence,
+                sealed: !!bid.sealed, status: bid.status, created_date: bid.created_date,
+            }));
+            analyticsData = { playerPool: allPool, teamSquads: squadRows, bidHistory: safeBids };
         }
 
         const total = room.pool_size || 0;
@@ -700,6 +738,7 @@ export const getRoomState = createServerFn({ method: "POST" })
             eventSequence: room.event_sequence || 0,
             auctionVersion: room.auction_version || 0,
             lotExpired: room.status === "AUCTION_LIVE"
+                && Number(room.hold_ends_at || 0) <= Date.now()
                 && ["live", "sealed"].includes(room.current_lot_status)
                 && (room.lot_ends_at || 0) <= Date.now(),
             room,
@@ -712,6 +751,7 @@ export const getRoomState = createServerFn({ method: "POST" })
             queue,
             mySquad,
             events,
+            analyticsData,
             poolStats,
             mySealedBid,
             nextMinBid: getNextMinimumBid(room.current_high_bid || 0, room.current_lot_base || 0, getRoomBidIncrement(room)),
@@ -823,11 +863,12 @@ export const skipOrUnsoldPlayer = createServerFn({ method: "POST" })
         if (!room) return { ok: false, error: "Room not found." };
         if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can control the player." };
         if (room.status !== "AUCTION_LIVE") return { ok: false, error: "Auction is not live." };
+        if (Number(room.hold_ends_at || 0) > Date.now()) return { ok: false, error: "Cancel the active bidder hold before marking this player unsold or skipped." };
         if (!room.current_lot_key) return { ok: false, error: "No player is currently on the block." };
         const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id, player_key: room.current_lot_key }, { limit: 1 });
         const poolPlayer = (poolPage.items || poolPage)[0];
         if (poolPlayer) await db.entities.AuctionPlayerPool.update(poolPlayer.id, { status: data.markUnsold ? "unsold" : "skipped" });
-        await db.entities.AuctionRoom.update(room.id, {
+        const skipped = await casRoom(db, room, {
             current_lot_status: "settled",
             current_lot_key: "",
             current_lot_name: "",
@@ -836,11 +877,13 @@ export const skipOrUnsoldPlayer = createServerFn({ method: "POST" })
             current_high_bidder_id: "",
             current_high_bidder_name: "",
             lot_ends_at: 0,
+            hold_ends_at: 0,
+            active_hold_by: "",
+            paused_remaining: 0,
             unsold_count: (room.unsold_count || 0) + (data.markUnsold ? 1 : 0),
             unsold_total_count: (room.unsold_total_count || room.unsold_count || 0) + (data.markUnsold ? 1 : 0),
-            lot_seq: (room.lot_seq || 0) + 1,
-            auction_version: Number(room.auction_version || 0) + 1,
         });
+        if (!skipped) return { ok: false, error: "The current lot changed. Refresh before marking the player unsold or skipped." };
         await logEvent(db, room.id, data.markUnsold ? "player_unsold" : "player_skipped",
             data.markUnsold ? `${room.current_lot_name} marked unsold` : `${room.current_lot_name} skipped`,
             context.user.full_name || "Host");
@@ -888,6 +931,7 @@ export const placeBid = createServerFn({ method: 'POST' })
         if (me.is_spectator || me.participant_role === 'spectator') {
             throw Object.assign(new Error('Spectators cannot place bids'), { status: 403, code: 'SPECTATOR_BID_FORBIDDEN' });
         }
+        if (Number(room.hold_ends_at || 0) > Date.now()) return { ok: false, error: `Bidding is temporarily on hold by ${room.active_hold_by || "a bidder"}.`, held: true, holdEndsAt: room.hold_ends_at };
         if (me.bidder_held && Number(me.bidder_held_until || 0) > Date.now()) {
             return { ok: false, error: 'Your bidding is currently held.', held: true, heldUntil: me.bidder_held_until };
         }
@@ -905,6 +949,7 @@ export const placeBid = createServerFn({ method: 'POST' })
             if ((dupe.items || dupe).length) return { ok: true, duplicate: true };
             if (room.status !== 'AUCTION_LIVE' || room.current_lot_status !== 'live') return { ok: false, error: 'Bidding is closed for this lot.' };
             const now = Date.now();
+            if (Number(room.hold_ends_at || 0) > now) return { ok: false, error: `Bidding is temporarily on hold by ${room.active_hold_by || "a bidder"}.`, held: true, holdEndsAt: room.hold_ends_at };
             if (now >= Number(room.lot_ends_at || 0)) return { ok: false, error: 'Time is up for this lot.', settle: true };
             const maximumCalculation = await calculateMaximumBid(db, room, me);
             if (maximumCalculation.insufficientPool) return { ok: false, error: 'There are not enough eligible players left to complete the mandatory squad.', insufficientPool: true };
@@ -1034,6 +1079,7 @@ export const submitSealedBid = createServerFn({ method: "POST" })
         if (me.is_spectator || me.participant_role === "spectator") {
             throw Object.assign(new Error("Spectators cannot place bids"), { status: 403, code: "SPECTATOR_BID_FORBIDDEN" });
         }
+        if (Number(room.hold_ends_at || 0) > Date.now()) return { ok: false, error: `Bidding is temporarily on hold by ${room.active_hold_by || "a bidder"}.`, held: true, holdEndsAt: room.hold_ends_at };
         if (me.bidder_held && Number(me.bidder_held_until || 0) > Date.now()) {
             return { ok: false, error: "Your bidding is currently held.", held: true, heldUntil: me.bidder_held_until };
         }
@@ -1074,6 +1120,7 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
         const room = await loadRoom(db, roomCodeValue);
         if (!room) return { ok: false, error: "Room not found." };
         if (room.status !== "AUCTION_LIVE") return { ok: false, reason: "not_live" };
+        if (Number(room.hold_ends_at || 0) > Date.now()) return { ok: false, reason: "bidder_hold_active" };
         if (!["live", "sealed"].includes(room.current_lot_status)) return { ok: false, reason: "not_open" };
         if (Date.now() < (room.lot_ends_at || 0)) return { ok: false, reason: "still_open" };
 
@@ -1236,31 +1283,31 @@ export const requestBidderHold = createServerFn({ method: "POST" })
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
         const me = await myParticipant(db, room, context.user.id);
-        if (!me || me.is_spectator || me.participant_role === "spectator") return { ok: false, error: "Only a bidder can use a bidder hold." };
+        if (!me || me.is_spectator || me.participant_role === "spectator") return { ok: false, error: "Only an auction bidder can place a hold." };
+        if (room.bidder_hold_enabled === false || Number(room.bidder_hold_count || 0) <= 0) return { ok: false, error: "Bidder holds are disabled for this auction." };
+        if (me.bidder_held && Number(me.bidder_held_until || 0) > Date.now()) return { ok: false, error: "Your bidding access is currently held by the Host." };
         if (room.status !== "AUCTION_LIVE" || !["live", "sealed"].includes(room.current_lot_status)) {
-            return { ok: false, error: "A hold can only be used while a player is being auctioned." };
+            return { ok: false, error: "A hold is available only while a player is actively being auctioned." };
         }
-        if (me.bidder_held && Number(me.bidder_held_until || 0) > Date.now()) {
-            return { ok: false, error: "Your bidding is currently held by the Host." };
-        }
-        const allowed = Math.max(0, Number(room.bidder_hold_count || 0));
-        const used = Math.max(0, Number(me.holds_used || 0));
-        if (used >= allowed) return { ok: false, error: "You have used all your available auction holds." };
-        const seconds = Math.max(5, Number(room.bidder_hold_seconds || 15));
+        if (Number(room.hold_ends_at || 0) > Date.now()) return { ok: false, error: `A hold is already active by ${room.active_hold_by || "another bidder"}.` };
+        const holdState = calculateBidderHoldState(room);
+        const allowed = holdState.maximum;
+        const used = holdState.used;
+        if (holdState.remaining <= 0) return { ok: false, error: "No holds remaining for this player." };
+        const seconds = holdState.durationSeconds;
         const remaining = Math.max(0, Number(room.lot_ends_at || 0) - Date.now());
         if (remaining <= 0) return { ok: false, error: "The player timer has expired. Let the lot settle before using a hold." };
         const held = await casRoom(db, room, {
-            status: "AUCTION_HELD",
             paused_remaining: remaining,
-            lot_ends_at: 0,
             hold_ends_at: Date.now() + seconds * 1000,
-            active_hold_by: me.team_name,
+            active_hold_by: me.team_name || me.display_name || "Bidder",
+            current_lot_holds_used: used + 1,
         });
-        if (!held) return { ok: false, error: "The auction changed. Please try again." };
-        await db.entities.AuctionParticipant.update(me.id, { holds_used: used + 1, last_hold_at: Date.now() });
-        await logEvent(db, room.id, "bidder_hold_started", `${me.team_name} used an auction hold for ${seconds} seconds`, me.team_name);
-        await publishRoomUpdate(room.room_code, { type: "room_changed", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
-        return { ok: true, seconds, holdsRemaining: Math.max(0, allowed - used - 1) };
+        if (!held) return { ok: false, error: "The auction changed or another bidder placed a hold first. Refresh and try again." };
+        await logEvent(db, room.id, "bidder_hold_started", `${me.team_name || me.display_name} placed hold ${used + 1} of ${allowed} for ${seconds} seconds`, me.team_name || me.display_name);
+        const latest = await db.entities.AuctionRoom.get(room.id);
+        await publishRoomUpdate(room.room_code, { type: "bidder_hold_started", refresh: true, room: publicRoomState(latest), serverNow: Date.now() }).catch(() => {});
+        return { ok: true, seconds, holdsRemaining: Math.max(0, allowed - used - 1), holdEndsAt: latest.hold_ends_at };
     });
 
 export const startUnsoldRound = createServerFn({ method: "POST" })
@@ -1333,11 +1380,15 @@ export const pauseAuction = createServerFn({ method: "POST" })
         if (!room) return { ok: false, error: "Room not found." };
         if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can pause the auction." };
         if (room.status !== "AUCTION_LIVE") return { ok: false, error: "Auction is not live." };
-        const remaining = Math.max(0, (room.lot_ends_at || 0) - Date.now());
-        await db.entities.AuctionRoom.update(room.id, {
+        const remaining = Number(room.hold_ends_at || 0) > Date.now()
+            ? Math.max(0, Number(room.paused_remaining || 0))
+            : Math.max(0, (room.lot_ends_at || 0) - Date.now());
+        const paused = await casRoom(db, room, {
             status: "AUCTION_PAUSED", paused_at: Date.now(), lot_ends_at: 0,
+            hold_ends_at: 0, active_hold_by: "", timer_state: "paused",
             recent_bids: room.recent_bids, paused_remaining: remaining,
         });
+        if (!paused) return { ok: false, error: "Auction state changed while pausing. Refresh and try again." };
         await logEvent(db, room.id, "auction_paused", "Auction paused", "Host");
         await publishRoomUpdate(room.room_code, { type: "room_changed", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
@@ -1351,16 +1402,18 @@ export const resumeAuction = createServerFn({ method: "POST" })
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
         if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can resume the auction." };
-        if (!["AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status)) return { ok: false, error: "Auction is not paused or on hold." };
-        await db.entities.AuctionRoom.update(room.id, {
+        const activeLotHold = room.status === "AUCTION_LIVE" && Number(room.hold_ends_at || 0) > Date.now();
+        if (!activeLotHold && !["AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status)) return { ok: false, error: "Auction is not paused or on hold." };
+        const resumed = await casRoom(db, room, {
             status: "AUCTION_LIVE",
-            lot_ends_at: Date.now() + (room.paused_remaining || 5000),
+            lot_ends_at: Date.now() + Math.max(1000, Number(room.paused_remaining || 5000)),
             paused_remaining: 0,
             hold_ends_at: 0,
             active_hold_by: "",
-            auction_version: Number(room.auction_version || 0) + 1,
+            timer_state: "running",
         });
-        await logEvent(db, room.id, "auction_resumed", "Auction resumed", "Host");
+        if (!resumed) return { ok: false, error: "Auction state changed while resuming. Refresh and try again." };
+        await logEvent(db, room.id, "auction_resumed", "Auction resumed by Host; any active bidder hold was cancelled", "Host");
         await publishRoomUpdate(room.room_code, { type: "room_changed", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, getRoomBidIncrement, getRoomBidValidation } from "../src/lib/bid-rules.js";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid } from "../src/lib/auction-calculations.js";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, calculateBidStrategy } from "../src/lib/auction-calculations.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -247,4 +247,41 @@ test("flexible custom bids use the separate minimum custom increment", () => {
     };
     assert.equal(getRoomBidValidation(11, 10, 5, room, true).valid, true);
     assert.equal(getRoomBidValidation(11, 10, 5, room, false).valid, false);
+});
+
+
+test("bidder hold allowance is shared per nominated player and not per bidder", () => {
+    assert.deepEqual(calculateBidderHoldState({
+        bidder_hold_enabled: true, bidder_hold_count: 2, current_lot_holds_used: 1,
+        bidder_hold_seconds: 30, status: "AUCTION_LIVE", hold_ends_at: 0,
+    }), { enabled: true, maximum: 2, used: 1, remaining: 1, active: false, holdEndsAt: 0, durationSeconds: 30 });
+});
+
+test("bidder hold state disables holds and recognises an active server hold", () => {
+    assert.equal(calculateBidderHoldState({ bidder_hold_enabled: false, bidder_hold_count: 2 }).remaining, 0);
+    const active = calculateBidderHoldState({
+        bidder_hold_enabled: true, bidder_hold_count: 2, current_lot_holds_used: 2,
+        bidder_hold_seconds: 30, status: "AUCTION_HELD", hold_ends_at: 123456,
+    });
+    assert.equal(active.remaining, 0);
+    assert.equal(active.active, true);
+    assert.equal(active.holdEndsAt, 123456);
+});
+
+
+test("strategic bid recommendations snap to legal increments and affordable ceiling", () => {
+    const plan = calculateBidStrategy({ cap: 78, nextMinimum: 15, reference: 10, increment: 5, rawWalkAway: 77 });
+    assert.equal(plan.canBid, true);
+    assert.equal(plan.walkAway, 75);
+    assert.equal(plan.conservative, 50);
+    assert.equal(plan.balanced, 65);
+    assert.equal(plan.aggressive, 75);
+    assert.equal(plan.maximumValid, 75);
+});
+
+test("strategic bid assistant disables recommendations when the next valid bid is unaffordable", () => {
+    const plan = calculateBidStrategy({ cap: 13, nextMinimum: 15, reference: 10, increment: 5, rawWalkAway: 20 });
+    assert.equal(plan.canBid, false);
+    assert.equal(plan.walkAway, 0);
+    assert.equal(plan.maximumValid, 10);
 });

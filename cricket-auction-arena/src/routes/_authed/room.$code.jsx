@@ -71,7 +71,7 @@ function RoomPage() {
     if (!state?.room) return null;
     if (pathname !== `/room/${code}`) return <Outlet />;
 
-    const { room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, poolStats, mySealedBid, nextMinBid, maxBid } = state;
+    const { room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid } = state;
     const isMember = state.isMember;
 
     const runBid = async (amount, idempotencyKey, allIn = false, customBid = false, expectedCurrentBid) => {
@@ -141,7 +141,7 @@ function RoomPage() {
             ) : ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status) ? (
                 <AuctionView
                     room={room} participants={participants} highestBidder={highestBidder} me={me} isHost={isHost} lot={lot} queue={queue} mySquad={mySquad}
-                    events={events} poolStats={poolStats} mySealedBid={mySealedBid} nextMinBid={nextMinBid} maxBid={maxBid}
+                    events={events} analyticsData={analyticsData} poolStats={poolStats} mySealedBid={mySealedBid} nextMinBid={nextMinBid} maxBid={maxBid}
                     serverOffset={serverOffset}
                     busy={busy} code={code}
                     onNominate={(key) => run("nominate", () => nominate({ data: { roomCode: code, playerKey: key } }))}
@@ -164,20 +164,22 @@ function RoomPage() {
 }
 
 function AuctionView({
-    room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
+    room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
     serverOffset, onNominate, onBid, onSealedBid, onPause, onResume, onUseHold, onStartUnsold, onSettle, onSkip, onFinalize, onHold,
 }) {
-    const remaining = useCountdown(room.lot_ends_at || 0, serverOffset);
+    const timerRemaining = useCountdown(room.lot_ends_at || 0, serverOffset);
     const holdRemaining = useCountdown(room.hold_ends_at || 0, serverOffset);
+    const bidderHoldActive = Number(room.hold_ends_at || 0) > Date.now() + Number(serverOffset || 0);
+    const remaining = bidderHoldActive ? Math.max(0, Number(room.paused_remaining || 0)) : timerRemaining;
     const isLive = room.status === "AUCTION_LIVE";
     const openLot = ["live", "sealed"].includes(room.current_lot_status);
     const myTeam = me?.team_name || "Spectator";
 
     return (
         <div className="space-y-4">
-            {room.status === "AUCTION_HELD" ? (
+            {bidderHoldActive || room.status === "AUCTION_HELD" ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-[12.5px] text-accent">
-                    <span>Auction on hold by {room.active_hold_by || "a bidder"}. Timer is paused and resumes automatically.</span>
+                    <span>Current player bidding is on hold by {room.active_hold_by || "a bidder"}. The rest of the auction room remains active.</span>
                     <strong className="num">Resuming in {Math.ceil(holdRemaining / 1000)}s</strong>
                 </div>
             ) : room.status === "AUCTION_PAUSED" ? (
@@ -225,7 +227,7 @@ function AuctionView({
                         <MiniStat label="Bidder" value={room.current_high_bidder_name || "—"} />
                         <MiniStat label={room.auction_type === "sealed" ? "Sealed in" : "Bids"} value={room.auction_type === "sealed" ? room.sealed_bid_count || 0 : room.bid_count || 0} />
                     </div>
-                    <LiveAnalytics room={room} participants={participants} poolStats={poolStats} events={events || []} />
+                    <LiveAnalytics room={room} participants={participants} poolStats={poolStats} events={events || []} analyticsData={analyticsData} />
 
                     {me && me.participant_role !== "spectator" && !me.is_spectator ? (
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -244,9 +246,16 @@ function AuctionView({
                                 <Gavel className="h-3.5 w-3.5" /> Nominate next
                             </Button>
                             {isLive ? (
-                                <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onPause}>
-                                    <Pause className="h-3.5 w-3.5" /> Pause
-                                </Button>
+                                <>
+                                    <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onPause}>
+                                        <Pause className="h-3.5 w-3.5" /> Pause auction
+                                    </Button>
+                                    {bidderHoldActive ? (
+                                        <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onResume}>
+                                            <Play className="h-3.5 w-3.5" /> Cancel bidder hold
+                                        </Button>
+                                    ) : null}
+                                </>
                             ) : (
                                 <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onResume}>
                                     <Play className="h-3.5 w-3.5" /> {room.status === "AUCTION_HELD" ? "Release hold" : "Resume"}

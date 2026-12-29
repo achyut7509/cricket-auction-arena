@@ -39,6 +39,49 @@ export function calculateMaximumAffordableBid({ remainingPurse, remainingSlots, 
     return Math.max(0, Math.min(purse, purse - slotsAfterPurchase * minimum));
 }
 
+
+
+/** Snap strategy estimates to legal auction increments and the team's affordable ceiling. */
+export function calculateBidStrategy({ cap, nextMinimum, reference, increment, rawWalkAway }) {
+    const ceiling = Math.max(0, Number(cap) || 0);
+    const minimum = Math.max(0, Number(nextMinimum) || 0);
+    const anchor = Math.max(0, Number(reference) || 0);
+    const step = Math.max(1, Number(increment) || 1);
+    const maximumValid = anchor + Math.floor(Math.max(0, ceiling - anchor) / step) * step;
+    const canBid = maximumValid >= minimum;
+    const snap = (value) => {
+        if (!canBid) return 0;
+        const amount = anchor + Math.floor(Math.max(0, Number(value) - anchor) / step) * step;
+        return Math.min(maximumValid, Math.max(minimum, amount));
+    };
+    const walkAway = snap(Math.max(minimum, Number(rawWalkAway) || 0));
+    return {
+        canBid,
+        walkAway,
+        conservative: snap(Math.max(minimum, walkAway * 0.72)),
+        balanced: snap(Math.max(minimum, walkAway * 0.88)),
+        aggressive: snap(Math.max(minimum, walkAway)),
+        maximumValid,
+    };
+}
+
+/** Shared hold allowance for the currently nominated player (not per bidder). */
+export function calculateBidderHoldState(room = {}) {
+    const enabled = room.bidder_hold_enabled !== false && Number(room.bidder_hold_count || 0) > 0;
+    const maximum = enabled ? Math.max(0, Number(room.bidder_hold_count) || 0) : 0;
+    const used = Math.max(0, Number(room.current_lot_holds_used) || 0);
+    const holdEndsAt = Math.max(0, Number(room.hold_ends_at) || 0);
+    return {
+        enabled,
+        maximum,
+        used,
+        remaining: Math.max(0, maximum - used),
+        active: room.status === "AUCTION_HELD" && holdEndsAt > 0,
+        holdEndsAt,
+        durationSeconds: Math.max(5, Number(room.bidder_hold_seconds) || 30),
+    };
+}
+
 /** Only the immutable original creator may delete a completed auction. */
 export function canDeleteCompletedAuction(room, user) {
     if (!room || !user?.id || !room.created_by) return false;
