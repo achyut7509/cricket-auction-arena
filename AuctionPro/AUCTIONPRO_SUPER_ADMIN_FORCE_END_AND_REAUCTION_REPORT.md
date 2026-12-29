@@ -72,3 +72,26 @@ The configured reserved account remains `host@123` / `host@local.invalid`; login
 3. Verify the reserved account row has username `host@123`, email `host@local.invalid` and role `GLOBAL_SUPER_ADMIN` before testing the override.
 4. Test a staging auction with zero-player teams, a paused auction, a live auction, selected and unselected unsold players, and repeated rounds before production rollout.
 5. The implementation is source-updated and regression-tested, but is not represented as production-certified until the build and live D1/browser tests above pass.
+
+## Follow-up redesign and lifecycle hardening (2026-12-30)
+
+The supplied archive already contained a substantial implementation of the Super Admin and unsold-round workflows. The follow-up pass preserved that architecture and made these additional changes:
+
+- `src/index.css`: refreshed the product palette to a deep-ink / emerald / gold system, refined the ambient background and glass surfaces, and added reusable admin grid and surface-glow utilities.
+- `src/components/Layout.jsx`: updated the application identity to AuctionPro and refined the sticky navigation header.
+- `src/routes/_authed/admin/rooms.jsx`: redesigned the Super Admin control center with a stronger hero/status treatment, responsive metric tiles, a framed auction directory and clearer audit-log hierarchy. Existing search, filters, pagination, real-time refresh and delete behavior remain in place.
+- `src/routes/_authed/room.$code.jsx`: replaced the Super Admin browser confirmation with an explicit in-app force-end confirmation dialog. It shows auction identity, original host, status, team/player totals, sold/unsold counts, minimum squad size and the exact incomplete teams before confirmation.
+- `src/lib/server-fns.js`: limited the end operation to live or paused auctions and made the live/sealed player on the board become an unsold, re-auction-eligible player after the lifecycle compare-and-swap succeeds. This prevents an interrupted active lot from remaining stranded as `available` after the auction is completed. The room-state response now exposes end controls only for live/paused auctions.
+- `tests/unsold-auction.test.js`: added a regression check for live/paused lifecycle gating and active-lot unsold restoration.
+
+## Follow-up verification
+
+- `node --test tests/*.test.js`: **77 passed, 0 failed**.
+- `node --check src/lib/server-fns.js`: passed.
+- TypeScript JSX transpile diagnostics for `src/routes/_authed/room.$code.jsx`, `src/routes/_authed/admin/rooms.jsx`, and `src/components/Layout.jsx`: **0 syntax diagnostics**.
+- Full Vite build and ESLint run remain unverified because dependencies are not installed in the supplied runtime (`node_modules` is absent). The runtime is Node `22.16.0`, below the project's declared `>=22.19.0` requirement.
+- No live D1, Worker deployment, real authenticated account, or multi-browser test environment was supplied. Production authorization, timer/bid race behavior and destructive deletion therefore still require staging verification.
+
+## Remaining engineering caution
+
+The existing completion flow uses a compare-and-swap room transition followed by separate D1 entity writes for unsold tagging, round result and event history. The lifecycle gate prevents ordinary later bids, and the new interrupted-lot handling is covered by source-level regression tests, but the entity-store abstraction does not provide a single cross-entity transaction for this complete workflow. Treat production rollout as requiring staging fault-injection tests and consider a dedicated D1 batch/transaction operation for fully atomic completion bookkeeping.

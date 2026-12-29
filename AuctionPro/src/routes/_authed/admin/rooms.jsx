@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { Eye, Trash2, RefreshCw } from "lucide-react";
+import { Eye, Trash2, RefreshCw, ShieldCheck, Radio, Users, Gavel, Trophy, CalendarClock, Globe2, LockKeyhole } from "lucide-react";
 import { deleteAuction, getAuctionDeletionHistory, listAllAuctionsForHost } from "@/lib/server-fns";
 import { PageHeader, SectionCard } from "@/components/common/Kit";
 import { StatusPill } from "@/components/common/Badges";
@@ -99,16 +99,28 @@ function AdminRooms() {
 
     return (
         <div>
-            <PageHeader eyebrow={`GLOBAL SUPER ADMIN · host@123 · ${realtimeConnected ? "LIVE SYNC" : "RECONNECTING"}`} title="Application Control Center" description="Application-wide visibility and administrative control over every public and private auction room." actions={<Button size="sm" variant="outline" onClick={refresh}><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Refresh</Button>} />
-            <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
-                {[["Registered users", counts.users], ["Total auctions", counts.total], ["Public", counts.public], ["Private", counts.private], ["Live", counts.live], ["Completed", counts.completed], ["Scheduled", counts.scheduled], ["Cancelled", counts.cancelled]].map(([label, value]) => (
-                    <div key={label} className="rounded-lg border border-border/70 bg-card/50 px-3 py-2">
-                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</p>
-                        <p className="num text-lg font-semibold">{value}</p>
+            <div className="admin-grid surface-glow mb-5 overflow-hidden rounded-2xl border border-primary/20 bg-card/65 p-4 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="max-w-2xl">
+                        <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-[9px] font-bold tracking-[0.18em] text-primary"><ShieldCheck className="h-3.5 w-3.5"/> GLOBAL SUPER ADMIN <span className="h-1 w-1 rounded-full bg-primary"/><span className="text-muted-foreground">HOST@123</span></div>
+                        <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Application Control Center</h1>
+                        <p className="mt-2 max-w-xl text-[12.5px] leading-relaxed text-muted-foreground">One command view for every public and private auction. Review lifecycle state, inspect ownership, and take administrative action without changing normal host permissions.</p>
+                    </div>
+                    <div className="flex items-center gap-2 rounded-xl border border-border/70 bg-background/60 px-3 py-2 text-[10px] font-semibold tracking-wide">
+                        <span className={`h-2 w-2 rounded-full ${realtimeConnected ? "animate-pulse bg-primary" : "bg-amber-400"}`}/>{realtimeConnected ? "LIVE SYNC CONNECTED" : "SYNC RECONNECTING"}
+                        <Button size="icon" variant="ghost" className="ml-1 h-7 w-7" onClick={refresh} aria-label="Refresh auctions"><RefreshCw className="h-3.5 w-3.5"/></Button>
+                    </div>
+                </div>
+            </div>
+            <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
+                {[["Registered users", counts.users, Users], ["Total auctions", counts.total, Gavel], ["Public", counts.public, Globe2], ["Private", counts.private, LockKeyhole], ["Live", counts.live, Radio], ["Completed", counts.completed, Trophy], ["Scheduled", counts.scheduled, CalendarClock], ["Cancelled", counts.cancelled, Trash2]].map(([label, value, Icon]) => (
+                    <div key={label} className="surface-glow rounded-xl border border-border/70 bg-card/65 px-3 py-3 transition hover:-translate-y-0.5 hover:border-primary/35">
+                        <div className="flex items-center justify-between gap-2"><p className="text-[9px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{label}</p><Icon className="h-3.5 w-3.5 text-primary/75"/></div>
+                        <p className="num mt-2 text-xl font-bold tracking-tight">{value}</p>
                     </div>
                 ))}
             </div>
-            <div className="mb-3 flex flex-wrap gap-2">
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card/45 p-3">
                 <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search auction, creator or code" className="max-w-xs" />
                 <select value={visibilityFilter} onChange={(e) => { setVisibilityFilter(e.target.value); setPage(1); }} className="rounded-md border border-border bg-background px-3 py-2 text-[12.5px]">
                     <option value="ALL">Public + private</option>
@@ -130,7 +142,7 @@ function AdminRooms() {
                     <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option>
                 </select>
             </div>
-            <SectionCard bodyClassName="p-0">
+            <SectionCard title="Auction directory" subtitle={`${filtered.length} matching records · global visibility`} bodyClassName="p-0" className="surface-glow">
                 {!rooms ? (
                     <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 rounded" />)}</div>
                 ) : filtered.length === 0 ? (
@@ -138,10 +150,10 @@ function AdminRooms() {
                 ) : (
                     <ul className="divide-y divide-border/50">
                         {visibleRooms.map((r) => (
-                            <li key={r.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                            <li key={r.id} className="group flex flex-wrap items-center gap-3 px-4 py-3 transition hover:bg-primary/[0.035]">
                                 <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-2">
-                                        <Link to="/room/$code" params={{ code: r.room_code }} className="truncate text-[13px] font-medium hover:text-primary">{r.name}</Link>
+                                        <Link to="/room/$code" params={{ code: r.room_code }} className="truncate text-[13px] font-semibold tracking-tight transition group-hover:text-primary">{r.name}</Link>
                                         <StatusPill status={r.status} />
                                         <span className="rounded-full border border-border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">{r.visibility || "public"}</span>
                                     </div>
@@ -160,7 +172,7 @@ function AdminRooms() {
                 {filtered.length > 0 && <div className="flex items-center justify-between border-t border-border/50 px-4 py-3 text-xs text-muted-foreground"><span>Page {page} of {pageCount} · {filtered.length} auctions</span><div className="flex gap-2"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button><Button size="sm" variant="outline" disabled={page >= pageCount} onClick={() => setPage((p) => p + 1)}>Next</Button></div></div>}
             </SectionCard>
 
-            <SectionCard title="Administrative audit log" className="mt-4" bodyClassName="p-0">
+            <SectionCard title="Administrative audit log" subtitle="Retained deletion records and administrator actions" className="surface-glow mt-5" bodyClassName="p-0">
                 {history.length === 0 ? (
                     <p className="px-4 py-8 text-center text-[12.5px] text-muted-foreground">No deletion records.</p>
                 ) : (

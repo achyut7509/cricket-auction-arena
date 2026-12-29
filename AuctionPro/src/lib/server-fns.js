@@ -686,8 +686,9 @@ export const getRoomState = createServerFn({ method: "POST" })
         const isSuperAdmin = await isGlobalSuperAdminAccount(user.id);
         const isCreator = String(room.created_by || '') === String(user.id);
         const verifiedUser = { ...user, role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : "user" };
-        const canForceEnd = canForceEndAuction(room, verifiedUser);
-        const canEnd = canEndAuction(room, verifiedUser);
+        const forceEndStateEligible = ["AUCTION_LIVE", "AUCTION_PAUSED"].includes(String(room.status || "").toUpperCase());
+        const canForceEnd = forceEndStateEligible && canForceEndAuction(room, verifiedUser);
+        const canEnd = forceEndStateEligible && canEndAuction(room, verifiedUser);
         const isMember = !!me || isHost;
 
         // Presence is refreshed at most once every 45s — never on every poll.
@@ -1562,6 +1563,9 @@ export const finalizeAuction = createServerFn({ method: "POST" })
         if (completedStatuses.includes(String(room.status || "").toUpperCase())) {
             return { ok: true, alreadyEnded: true, status: "AUCTION_COMPLETED" };
         }
+        if (!["AUCTION_LIVE", "AUCTION_PAUSED"].includes(String(room.status || "").toUpperCase())) {
+            return { ok: false, error: "Only live or paused auctions can be ended. Start the auction before attempting completion." };
+        }
 
         // Normal creator completion keeps all existing business validations. Only
         // the database-verified Super Admin enters the force-end branch below.
@@ -1601,6 +1605,7 @@ export const finalizeAuction = createServerFn({ method: "POST" })
         }
 
         const actorName = context.user.full_name || context.user.email || (isSuperAdmin ? "Super Admin" : "Auction Creator");
+        const activeLotAtEnd = { status: String(room.current_lot_status || "").toLowerCase(), key: room.current_lot_key || "" };
         const endMode = isSuperAdmin ? "force_ended" : "normal";
         const terminationMessage = isSuperAdmin
             ? "Auction force-ended by the Global Super Admin. Existing sold-player assignments, bids and purse transactions were preserved."
@@ -1641,9 +1646,27 @@ export const finalizeAuction = createServerFn({ method: "POST" })
         }
         if (!ended) return { ok: false, error: "Auction state is changing rapidly. Please retry End Auction." };
 
+        // A lot that was still on the board when the administrator stopped the
+        // auction has no winning sale. Preserve its bids, but close the lot as
+        // unsold so it remains eligible for a later round rather than stranded
+        // as an `available` player after the room has completed.
+        if (["live", "sealed"].includes(activeLotAtEnd.status) && activeLotAtEnd.key) {
+            const activePoolPage = await db.entities.AuctionPlayerPool.filter(
+                { room_id: room.id, player_key: activeLotAtEnd.key }, { limit: 1 },
+            );
+            const activePoolRow = (activePoolPage.items || activePoolPage)[0];
+            if (activePoolRow && activePoolRow.status !== "sold" && !activePoolRow.sold_to && !activePoolRow.winning_participant_id) {
+                await db.entities.AuctionPlayerPool.update(activePoolRow.id, {
+                    status: "unsold",
+                    reauction_available: true,
+                    reauction_available_at: Date.now(),
+                    last_completed_round: Math.max(1, Number(room.auction_round || 1)),
+                });
+            }
+        }
+
         // The unsold collection is the original pool with status=unsold; no player
         // master records are copied. Tag eligible rows for the re-auction dashboard.
-        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id, status: "unsold" }, { limit: 10000 });
         const unsoldRows = (poolPage.items || poolPage).filter((player) =>
             !player.sold_to && !player.winning_participant_id && player.status === "unsold",
         );

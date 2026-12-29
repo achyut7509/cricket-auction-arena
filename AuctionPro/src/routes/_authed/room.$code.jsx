@@ -23,6 +23,10 @@ import { LobbyPanel } from "@/components/auction/LobbyPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+    AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+    AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 // Isolate optional room widgets so a rendering fault in analytics or a side panel
 // cannot take down the live auction route and hide the bidding controls.
@@ -69,6 +73,7 @@ function RoomPageContent() {
     const navigate = useNavigate();
     const { state, error, loading, refresh, serverOffset } = useRoomState(code);
     const [busy, setBusy] = useState("");
+    const [forceConfirmOpen, setForceConfirmOpen] = useState(false);
 
     useEffect(() => {
         if (!error || (!error.toLowerCase().includes("deleted") && !error.toLowerCase().includes("removed") && !error.toLowerCase().includes("terminated"))) return;
@@ -137,12 +142,16 @@ function RoomPageContent() {
     };
 
     const handleFinalize = async () => {
-        const incomplete = (participants || []).filter((team) => !team.is_spectator && team.participant_role !== "spectator" && Number(team.players_count || 0) < Number(room.min_squad_size || room.squad_size || 0));
-        const minimum = Number(room.min_squad_size || room.squad_size || 0);
-        const warning = isSuperAdmin
-            ? `FORCE END AUCTION\n\nAuction: ${room.name}\nAuction ID: ${room.id}\nOriginal host: ${room.host_name || room.created_by_display_name || room.created_by || "Unknown"}\nStatus: ${room.status}\nTeams: ${participants.filter((p) => !p.is_spectator && p.participant_role !== "spectator").length}\nRegistered players: ${poolStats?.total ?? room.pool_size ?? 0}\nPlayers sold: ${room.sold_count || 0}\nPlayers unsold: ${poolStats?.unsold || room.unsold_count || 0}\nMinimum players per team: ${minimum}\nIncomplete teams: ${incomplete.length}\n${incomplete.map((team) => `${team.team_name || team.display_name} (${team.players_count || 0}/${minimum})`).join("\n")}\n\nThis bypasses minimum squad requirements and immediately stops bidding. Existing sold-player assignments, purse transactions and bid history will be preserved. Eligible unsold players will remain available for re-auction.\n\nContinue?`
-            : `Complete auction ${room.name}? Normal squad and player-pool validations will be enforced.`;
-        if (!confirm(warning)) return null;
+        if (isSuperAdmin) {
+            setForceConfirmOpen(true);
+            return null;
+        }
+        if (!confirm(`Complete auction ${room.name}? Normal squad and player-pool validations will be enforced.`)) return null;
+        return executeFinalize();
+    };
+
+    const executeFinalize = async () => {
+        setForceConfirmOpen(false);
         setBusy("finalize");
         try {
             const result = await finalize({ data: { roomCode: code } });
@@ -170,8 +179,13 @@ function RoomPageContent() {
         }
     };
 
+    const forceMinimum = Number(room.min_squad_size || room.squad_size || 0);
+    const forceIncompleteTeams = (participants || []).filter((team) =>
+        !team.is_spectator && team.participant_role !== "spectator" && Number(team.players_count || 0) < forceMinimum,
+    );
+
     return (
-        <div>
+        <>
             <div className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-border/70 bg-card/50 px-4 py-3">
                 <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -225,7 +239,31 @@ function RoomPageContent() {
             ) : (
                 <CompletedView room={room} participants={participants} isHost={isHost} poolStats={poolStats} analyticsData={analyticsData} code={code} busy={busy} onStartUnsold={(selectedPlayerIds) => run("unsold-round", () => startUnsold({ data: { roomCode: code, selectedPlayerIds } }), "Unsold round started")} onNominate={(playerKey) => run("nominate", () => nominate({ data: { roomCode: code, playerKey } }))} onFinalize={handleFinalize} />
             )}
-        </div>
+            <AlertDialog open={forceConfirmOpen} onOpenChange={setForceConfirmOpen}>
+                <AlertDialogContent className="max-w-xl border-destructive/30 bg-card">
+                    <AlertDialogHeader>
+                        <div className="mb-1 flex items-center gap-2 text-destructive"><AlertTriangle className="h-5 w-5"/><span className="text-[10px] font-bold tracking-[0.18em]">SUPER ADMIN OVERRIDE</span></div>
+                        <AlertDialogTitle className="text-xl">Force End Auction</AlertDialogTitle>
+                        <AlertDialogDescription>Confirm the administrative termination of this auction. This action immediately stops bidding and bypasses minimum squad-size requirements.</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <div className="grid grid-cols-2 gap-2 rounded-xl border border-border/70 bg-background/45 p-3 text-[11px] sm:grid-cols-3">
+                        {[["Auction", room.name], ["Auction ID", room.id], ["Original host", room.host_name || room.created_by_display_name || room.created_by || "Unknown"], ["Status", room.status], ["Teams", participants.filter((p) => !p.is_spectator && p.participant_role !== "spectator").length], ["Registered players", poolStats?.total ?? room.pool_size ?? 0], ["Sold", room.sold_count || 0], ["Unsold", poolStats?.unsold || room.unsold_count || 0], ["Minimum / team", room.min_squad_size || room.squad_size || 0]].map(([label, value]) => <div key={label} className="min-w-0"><p className="text-[9px] uppercase tracking-wider text-muted-foreground">{label}</p><p className="mt-0.5 truncate font-semibold">{value}</p></div>)}
+                    </div>
+                    <div className="rounded-xl border border-border/70 bg-background/35 p-3">
+                        <div className="flex items-center justify-between gap-2 text-[10px]"><span className="font-semibold uppercase tracking-wider text-muted-foreground">Incomplete teams</span><span className="font-bold text-destructive">{forceIncompleteTeams.length} below minimum</span></div>
+                        {forceIncompleteTeams.length ? <ul className="mt-2 grid gap-1 sm:grid-cols-2">{forceIncompleteTeams.map((team) => <li key={team.id} className="flex justify-between gap-3 rounded-md bg-destructive/5 px-2 py-1.5 text-[10.5px]"><span className="truncate">{team.team_name || team.display_name || "Team"}</span><strong className="num shrink-0 text-destructive">{team.players_count || 0}/{forceMinimum}</strong></li>)}</ul> : <p className="mt-1 text-[10.5px] text-muted-foreground">All registered teams currently meet the minimum.</p>}
+                    </div>
+                    <div className="rounded-xl border border-destructive/25 bg-destructive/5 p-3 text-[11.5px] leading-relaxed">
+                        <p className="font-semibold text-destructive">Force completion bypasses team minimums.</p>
+                        <p className="mt-1 text-muted-foreground">Teams may have fewer than five players or zero players. The auction will stop accepting bids and be marked completed. Existing sold-player assignments, purse transactions and bidding history will be preserved. Eligible unsold players will remain available for re-auction.</p>
+                    </div>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+                        <AlertDialogAction disabled={!!busy} className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={(event) => { event.preventDefault(); executeFinalize(); }}>{busy === "finalize" ? "Ending auction…" : "Force End Auction"}</AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+        </>
     );
 }
 

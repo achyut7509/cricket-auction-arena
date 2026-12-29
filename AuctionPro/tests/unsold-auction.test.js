@@ -63,6 +63,18 @@ test("Super Admin force-end is separated from normal creator completion validati
     assert.match(handler, /reauction_available: true/);
 });
 
+
+test("force completion is limited to live or paused auctions and closes an active lot as unsold", async () => {
+    const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
+    const start = source.indexOf("export const finalizeAuction = createServerFn");
+    const end = source.indexOf("export const setLineup = createServerFn", start);
+    const handler = source.slice(start, end);
+    assert.match(handler, /\[\"AUCTION_LIVE\", \"AUCTION_PAUSED\"\]\.includes/);
+    assert.match(handler, /activeLotAtEnd/);
+    assert.match(handler, /status: \"unsold\"/);
+    assert.match(source, /const forceEndStateEligible = \[\"AUCTION_LIVE\", \"AUCTION_PAUSED\"\]\.includes/);
+});
+
 test("completion policy offers round two when incomplete teams and unsold players remain", () => {
     assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 5 }], unsoldCount: 4 }).action, "conduct_unsold_auction");
 });
