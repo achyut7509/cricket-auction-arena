@@ -1,128 +1,190 @@
 import { useMemo, useState } from "react";
+import { calculateBidStrategy } from "@/lib/auction-calculations";
+import { playerIntelligence, squadIntelligence, scarcityReport, alternativesFor, purseForecast } from "@/lib/player-intelligence";
 import { Activity, ArrowDownRight, ArrowUpRight, BrainCircuit, Coins, Gauge, Shield, Sparkles, Target, Trophy, Users, WandSparkles } from "lucide-react";
-import { Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from "recharts";
-import { getNextMinimumBid, getRoomBidIncrement } from "@/lib/bid-rules";
-import { buildPlayerIntelligence, calculatePurseSurvival, calculateScarcity, comparePlayers, marketSummary, optimizeSquad, recommendForTeam, summarizeIntelligence, strategicBidPlan } from "@/lib/player-intelligence";
 
-const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
-const money = (v) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(num(v));
-const moneyText = (v) => `₹${money(v)}`;
-const lower = (v) => String(v || "").toLowerCase();
-const DIMENSIONS = ["batting", "consistency", "power", "bowling", "impact", "economy", "leadership"];
-const LABELS = { batting: "Batting", consistency: "Consistency", power: "Power", bowling: "Bowling", impact: "Wicket impact", economy: "Economy", leadership: "Leadership" };
-const score = (v) => v == null ? "—" : `${Math.round(v)}`;
+const money = (value) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(Number(value || 0));
+const num = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
+const roleOf = (player) => {
+    const role = String(player?.playing_role || player?.role || player?.player_role || "").toLowerCase();
+    if (/keeper|wicket/.test(role)) return "Wicketkeeper";
+    if (/all.?round/.test(role)) return "All-rounder";
+    if (/bowl/.test(role)) return "Bowler";
+    if (/bat|opener|middle/.test(role)) return "Batsman";
+    return "Other";
+};
+const clamp = (value, min = 0, max = 100) => Math.max(min, Math.min(max, value));
+const playerScore = (p) => {
+    const role = roleOf(p);
+    const batting = clamp(num(p.runs) / 25 + num(p.batting_average) * 1.1 + num(p.strike_rate) / 4 + num(p.sixes) / 2 + num(p.fours) / 5, 0, 100);
+    const bowling = clamp(num(p.wickets) * 2.2 + (num(p.economy_rate) ? Math.max(0, 30 - num(p.economy_rate) * 2) : 0) + (num(p.bowling_average) ? Math.max(0, 25 - num(p.bowling_average)) : 0) + (num(p.bowling_strike_rate) ? Math.max(0, 30 - num(p.bowling_strike_rate)) : 0), 0, 100);
+    const fielding = clamp(num(p.catches) * 2 + num(p.stumpings) * 3 + num(p.run_outs) * 2, 0, 100);
+    const allRound = clamp((batting + bowling) / 2, 0, 100);
+    const primary = role === "Bowler" ? bowling : role === "All-rounder" ? allRound : batting;
+    const priceEfficiency = clamp(primary / Math.max(1, num(p.base_price) / 10), 0, 100);
+    const roleScore = role === "Bowler" ? bowling * .65 + fielding * .1 + priceEfficiency * .25
+        : role === "All-rounder" ? batting * .35 + bowling * .35 + fielding * .1 + priceEfficiency * .2
+            : role === "Wicketkeeper" ? batting * .55 + fielding * .25 + priceEfficiency * .2
+                : batting * .7 + fielding * .1 + priceEfficiency * .2;
+    const recent = clamp(num(p.recent_performance_score ?? p.recent_form_score ?? p.last_5_matches_score), 0, 100);
+    const score = (p.recent_performance_score != null || p.recent_form_score != null || p.last_5_matches_score != null)
+        ? roleScore * .85 + recent * .15 : roleScore;
+    return { score: Math.round(score), batting: Math.round(batting), bowling: Math.round(bowling), fielding: Math.round(fielding), recent: Math.round(recent), role };
+};
+const summarizeSquad = (players = []) => {
+    const counts = { Batsman: 0, Bowler: 0, "All-rounder": 0, Wicketkeeper: 0, Other: 0 };
+    players.forEach((p) => { counts[roleOf(p)] += 1; });
+    const batting = players.reduce((s, p) => s + playerScore(p).batting, 0);
+    const bowling = players.reduce((s, p) => s + playerScore(p).bowling, 0);
+    const keeper = counts.Wicketkeeper > 0;
+    return { counts, batting: players.length ? Math.round(batting / players.length) : 0, bowling: players.length ? Math.round(bowling / players.length) : 0, balance: players.length ? Math.round((Math.min(counts.Batsman + counts["All-rounder"], counts.Bowler + counts["All-rounder"]) / players.length) * 100) : 0, keeper };
+};
+const maxAffordable = (purse, slots, minPrice) => Math.max(0, Math.min(purse, purse - Math.max(0, slots - 1) * minPrice));
+const currentPlayerForRole = (players, room, fallback) => {
+    const current = (room?.current_lot_key && players.find((p) => p.player_key === room.current_lot_key)) || null;
+    const role = roleOf(current || fallback || {});
+    return players.filter((p) => roleOf(p) === role).sort((a, b) => b._score.score - a._score.score)[0] || fallback;
+};
 
-function Stat({ label, value, hint }) {
-    return <div className="rounded-lg border border-border/50 bg-card p-3"><p className="text-[9px] uppercase tracking-wider text-muted-foreground">{label}</p><p className="num mt-1 text-base font-bold">{value}</p>{hint ? <p className="mt-1 text-[9px] text-muted-foreground">{hint}</p> : null}</div>;
-}
-function PlayerCard({ title, player, reason }) {
-    if (!player) return <div className="rounded-lg border border-dashed border-border/60 p-3"><p className="text-[10px] font-semibold">{title}</p><p className="mt-1 text-[10px] text-muted-foreground">Insufficient eligible statistical data.</p></div>;
-    return <div className="rounded-lg border border-border/60 bg-background/40 p-3"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="text-[10px] text-muted-foreground">{title}</p><p className="truncate text-[12px] font-semibold">{player.full_name || player.player_name || player.player_key}</p></div><span className="shrink-0 rounded bg-primary/10 px-2 py-1 text-[9px] text-primary">{player.intelligence?.overall == null ? "—" : `${Math.round(player.intelligence.overall)}/100`}</span></div><p className="mt-1 text-[10px] text-muted-foreground">Base {moneyText(player.base_price)} · {player.profile?.slice(0, 2).join(" · ") || player.dataConfidence}</p><p className="mt-1 text-[10px]">{reason || player.dataConfidence}</p></div>;
-}
-function RadarPanel({ title, strength }) {
-    const data = DIMENSIONS.map((d) => ({ dimension: LABELS[d], value: strength?.[d] == null ? 0 : Math.round(strength[d]), available: strength?.[d] != null }));
-    return <div className="rounded-lg border border-border/50 bg-background/30 p-2"><p className="px-2 pt-1 text-[11px] font-semibold">{title}</p><div className="h-56 w-full"><ResponsiveContainer width="100%" height="100%"><RadarChart data={data} outerRadius="68%"><PolarGrid stroke="currentColor" opacity={.18}/><PolarAngleAxis dataKey="dimension" tick={{ fontSize: 9, fill: "currentColor" }}/><PolarRadiusAxis domain={[0, 100]} tick={{ fontSize: 8, fill: "currentColor" }} tickCount={4}/><Radar dataKey="value" stroke="#10b981" fill="#10b981" fillOpacity={.25}/><Tooltip formatter={(v, _name, item) => [item?.payload?.available ? `${v}/100` : "No data", "Strength"]}/></RadarChart></ResponsiveContainer></div><p className="px-2 pb-1 text-[9px] text-muted-foreground">Dimension averages of recorded squad players; missing dimensions are not treated as zero.</p></div>;
+function buildSquadScenario(mode, team, availablePlayers, room) {
+    if (!team) return { candidates: [], cost: 0, valid: false };
+    const targets = mode === "Batting-focused"
+        ? { Batsman: 3, Bowler: 1, "All-rounder": 1, Wicketkeeper: 1 }
+        : mode === "Bowling-focused"
+            ? { Batsman: 1, Bowler: 3, "All-rounder": 1, Wicketkeeper: 1 }
+            : { Batsman: 2, Bowler: 2, "All-rounder": 1, Wicketkeeper: 1 };
+    const deficits = Object.fromEntries(Object.entries(targets).map(([role, target]) => [role, Math.max(0, target - team.composition.counts[role])]));
+    const minimum = num(room?.min_player_price);
+    const remainingSlots = team.slots;
+    const budget = team.remaining;
+    const ranked = [...availablePlayers].sort((a, b) => {
+        const deficit = (deficits[roleOf(b)] || 0) - (deficits[roleOf(a)] || 0);
+        return deficit || b._score.score - a._score.score;
+    });
+    const candidates = [];
+    let budgetLeft = budget;
+    for (const player of ranked) {
+        if (candidates.length >= remainingSlots) break;
+        const price = Math.max(minimum, num(player.base_price));
+        const reserveForLater = Math.max(0, remainingSlots - candidates.length - 1) * minimum;
+        if (price + reserveForLater <= budgetLeft) {
+            candidates.push(player);
+            budgetLeft -= price;
+            deficits[roleOf(player)] = Math.max(0, (deficits[roleOf(player)] || 0) - 1);
+        }
+    }
+    const cost = candidates.reduce((sum, player) => sum + Math.max(minimum, num(player.base_price)), 0);
+    return { candidates, cost, valid: candidates.length === remainingSlots && cost <= budget };
 }
 
-export function LiveAnalytics({ room, participants = [], me = null, poolStats, events = [], analyticsData }) {
-    const [expanded, setExpanded] = useState(false);
+function RecommendationCard({ title, player, reason, accent = "" }) {
+    if (!player) return <div className="rounded-lg border border-border/50 bg-background/40 p-3"><p className="text-[11px] font-semibold">{title}</p><p className="mt-1 text-[10px] text-muted-foreground">No eligible player currently available.</p></div>;
+    const score = playerScore(player);
+    return <div className={`rounded-lg border border-border/60 bg-background/40 p-3 ${accent}`}><div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="text-[10px] uppercase tracking-wider text-muted-foreground">{title}</p><p className="mt-1 truncate text-[12px] font-semibold">{player.full_name}</p><p className="text-[10px] text-muted-foreground">{score.role} · base ₹{money(player.base_price)}</p></div><span className="rounded-md bg-primary/10 px-2 py-1 text-[11px] font-bold text-primary">{score.score}/100</span></div><p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">{reason || `Role-adjusted value score ${score.score}/100 from available statistical fields.`}</p></div>;
+}
+
+export function LiveAnalytics({ room, participants = [], poolStats, events = [], analyticsData }) {
+    const [expanded, setExpanded] = useState(true);
     const [activeTeamId, setActiveTeamId] = useState("");
-    const pool = analyticsData?.playerPool || [];
-    const rawSquads = analyticsData?.teamSquads || [];
-    const bidHistory = analyticsData?.bidHistory || [];
-    const scoredPool = useMemo(() => buildPlayerIntelligence(pool), [pool]);
-    const byKey = useMemo(() => new Map(scoredPool.map((p) => [String(p.player_key), p])), [scoredPool]);
+    const data = analyticsData || {};
+    const pool = data.playerPool || [];
+    const intelligentPool = useMemo(() => playerIntelligence(pool), [pool]);
+    const intelligenceByKey = useMemo(() => new Map(intelligentPool.map((p) => [p.player_key, p.intelligence])), [intelligentPool]);
+    const squadRows = data.teamSquads || [];
+    const bidHistory = data.bidHistory || [];
     const teams = useMemo(() => participants.filter((p) => !p.is_spectator && p.participant_role !== "spectator").map((p) => {
-        const squadRows = rawSquads.find((r) => r.participant_id === p.id)?.players || [];
-        const squad = squadRows.map((x) => ({ ...(byKey.get(String(x.player_key)) || {}), ...x, player_key: x.player_key }));
-        const strength = summarizeIntelligence(squad.map((x) => byKey.get(String(x.player_key)) || x));
-        const spent = num(p.purse_spent), remaining = num(p.purse_remaining ?? (num(p.purse_total) - spent));
-        return { ...p, squad, strength, spent, remaining, players_count: num(p.players_count ?? squad.length), team_name: p.team_name || "Unnamed team" };
-    }), [participants, rawSquads, byKey]);
-    const myTeam = me && !me.is_spectator && me.participant_role !== "spectator" ? teams.find((t) => t.id === me.id) : null;
-    const activeTeam = myTeam || teams.find((t) => t.id === activeTeamId) || teams[0] || null;
-    const currentPlayer = byKey.get(String(room?.current_lot_key)) || pool.find((p) => String(p.player_key) === String(room?.current_lot_key)) || null;
-    const available = scoredPool.filter((p) => ["available", "nominated"].includes(lower(p.status)) && String(p.player_key) !== String(room?.current_lot_key));
-    const soldPlayers = scoredPool.filter((p) => lower(p.status) === "sold");
-    const unsoldPlayers = scoredPool.filter((p) => lower(p.status) === "unsold");
-    const market = marketSummary(soldPlayers, currentPlayer ? { ...currentPlayer, current_bid: room?.current_high_bid } : null, scoredPool);
-    const scarcity = calculateScarcity(teams, available);
-    const purse = activeTeam ? calculatePurseSurvival(activeTeam, room, available) : null;
-    const recommendations = activeTeam ? recommendForTeam(activeTeam, available, room) : null;
-    const alternatives = currentPlayer ? comparePlayers(currentPlayer, available) : [];
-    const increment = getRoomBidIncrement(room);
-    const nextMinimum = getNextMinimumBid(room?.current_high_bid || 0, room?.current_lot_base || currentPlayer?.base_price || 0, increment);
-    const strategy = activeTeam && currentPlayer ? strategicBidPlan({ team: activeTeam, room, player: currentPlayer, alternatives, market, increment }) : null;
-    const teamRows = teams.map((t) => ({ ...t, purse: calculatePurseSurvival(t, room, available) }));
+        const squad = squadRows.find((row) => row.participant_id === p.id)?.players || [];
+        const composition = summarizeSquad(squad);
+        const spent = num(p.purse_spent);
+        const remaining = num(p.purse_remaining ?? (num(p.purse_total) - spent));
+        const slots = Math.max(0, num(room?.max_squad_size || room?.squad_size) - num(p.players_count));
+        return { ...p, squad, composition, strengths: squadIntelligence(squad), spent, remaining, slots, average: squad.length ? spent / squad.length : 0, forecast: purseForecast({ startingPurse: p.purse_total, spent, squadSize: num(room?.max_squad_size || room?.squad_size), purchased: num(p.players_count), minPlayerPrice: num(room?.min_player_price) }) };
+    }), [participants, squadRows, room?.max_squad_size, room?.squad_size]);
+    const activeTeam = teams.find((t) => t.id === activeTeamId) || teams[0] || null;
+    const available = pool.filter((p) => ["available", "nominated"].includes(String(p.status || "").toLowerCase()) && p.player_key !== room?.current_lot_key);
+    const scoredAvailable = useMemo(() => available.map((p) => ({ ...p, _score: playerScore(p) })).sort((a, b) => b._score.score - a._score.score), [available]);
+    const sold = num(poolStats?.sold ?? room?.sold_count);
+    const unsold = num(poolStats?.unsold ?? room?.unsold_count);
     const totalSpent = teams.reduce((s, t) => s + t.spent, 0);
-    const totalPlayers = pool.length;
-    const totalSold = soldPlayers.length;
-    const avgPurchase = totalSold ? totalSpent / totalSold : 0;
-    const highestPurchase = Math.max(0, ...soldPlayers.map((p) => num(p.final_price ?? p.purchase_price ?? p.sold_price)));
-    const currentBid = num(room?.current_high_bid);
-    const comparableCount = market.comparableCount;
+    const totalPurchased = teams.reduce((s, t) => s + num(t.players_count), 0);
+    const avgPurchase = totalPurchased ? totalSpent / totalPurchased : 0;
+    const highestPurchase = Math.max(0, ...teams.map((t) => num(t.highest_purchase)));
+    const topRemaining = [...teams].sort((a, b) => b.remaining - a.remaining)[0];
+    const lowRemaining = [...teams].sort((a, b) => a.remaining - b.remaining)[0];
+    const roleOptions = ["Batsman", "Bowler", "All-rounder", "Wicketkeeper"];
+    const recommendations = activeTeam ? (() => {
+        const counts = activeTeam.composition.counts;
+        const gaps = { Batsman: Math.max(0, 2 - counts.Batsman), Bowler: Math.max(0, 2 - counts.Bowler), "All-rounder": Math.max(0, 1 - counts["All-rounder"]), Wicketkeeper: Math.max(0, 1 - counts.Wicketkeeper) };
+        const affordable = scoredAvailable.filter((p) => num(p.base_price) <= maxAffordable(activeTeam.remaining, activeTeam.slots, num(room?.min_player_price)));
+        const bestFor = (role) => affordable.filter((p) => roleOf(p) === role).sort((a, b) => b._score.score - a._score.score)[0];
+        const bestOverall = affordable[0];
+        const bestBudget = [...affordable].sort((a, b) => (b._score.score / Math.max(1, num(b.base_price))) - (a._score.score / Math.max(1, num(a.base_price))))[0];
+        const bestMatchWinner = [...affordable].sort((a, b) => (num(b.player_of_match_awards) * 8 + b._score.score) - (num(a.player_of_match_awards) * 8 + a._score.score))[0];
+        const bestAlternative = currentPlayerForRole(affordable, room, bestOverall);
+        return { gaps, affordable, bestFor, bestOverall, bestBudget, bestMatchWinner, bestAlternative };
+    })() : null;
+    const currentPlayer = pool.find((p) => p.player_key === room?.current_lot_key) || {};
+    const currentStats = playerScore(currentPlayer);
+    const bidIncrement = room?.bid_increment_mode === "fixed" ? num(room?.fixed_bid_increment) : num(room?.base_bid_increment) * Math.min(...(Array.isArray(room?.allowed_bid_multipliers) ? room.allowed_bid_multipliers : [1]));
+    const nextMinimum = num(room?.current_high_bid) > 0 ? num(room.current_high_bid) + Math.max(1, bidIncrement) : num(room?.current_lot_base);
+    const strategy = activeTeam ? (() => {
+        const cap = maxAffordable(activeTeam.remaining, activeTeam.slots, num(room?.min_player_price));
+        const roleGap = recommendations?.gaps?.[currentStats.role] > 0;
+        const alternatives = scoredAvailable.filter((p) => roleOf(p) === currentStats.role).length;
+        const scarcity = alternatives <= 2 ? 1.15 : alternatives <= 5 ? 1.05 : .9;
+        const needFactor = roleGap ? 1.12 : .82;
+        const quality = currentStats.score / 100;
+        const reference = num(room?.current_high_bid) > 0 ? num(room.current_high_bid) : num(currentPlayer.base_price);
+        const rawWalkAway = num(currentPlayer.base_price) + quality * Math.max(0, cap - num(currentPlayer.base_price)) * needFactor * scarcity;
+        const bidPlan = calculateBidStrategy({ cap: activeTeam.slots > 0 ? cap : 0, nextMinimum, reference, increment: bidIncrement, rawWalkAway });
+        return { cap, ...bidPlan, alternatives, roleGap };
+    })() : null;
     const bidPatterns = teams.map((t) => {
-        const bids = bidHistory.filter((b) => String(b.bidder_id) === String(t.id));
-        const valid = bids.filter((b) => !["rejected", "invalid", "cancelled"].includes(lower(b.status)));
-        const purchasePremiums = t.squad.filter((p) => num(p.purchase_price ?? p.final_price) > num(p.base_price));
-        return { ...t, bidCount: valid.length, averageBid: valid.length ? valid.reduce((s, b) => s + num(b.bid_amount), 0) / valid.length : null, premiumBuys: purchasePremiums.length };
+        const bids = bidHistory.filter((b) => b.bidder_id === t.id || b.participant_id === t.id);
+        const valid = bids.filter((b) => !["rejected", "invalid", "cancelled"].includes(String(b.status || "").toLowerCase()));
+        return { ...t, bidCount: valid.length, avgBid: valid.length ? valid.reduce((s, b) => s + num(b.bid_amount), 0) / valid.length : 0, premiumBuys: t.squad.filter((p) => num(p.purchase_price) > num(p.base_price)).length };
     });
-    const strategies = activeTeam ? [
-        ["Balanced statistical squad", "balanced"], ["Batting-dominant squad", "batting"], ["Bowling-dominant squad", "bowling"],
-    ].map(([label, mode]) => ({ label, ...optimizeSquad(activeTeam, available, mode, room) })) : [];
-    const marketTrend = soldPlayers.map((p) => ({ name: (p.full_name || p.player_key || "Player").slice(0, 14), price: num(p.sold_price ?? p.final_price ?? p.purchase_price), base: num(p.base_price), ratio: num(p.base_price) > 0 ? num(p.sold_price ?? p.final_price ?? p.purchase_price) / num(p.base_price) : null })).filter((p) => p.price > 0).slice(-12);
-    const priceRatios = soldPlayers.map((p) => num(p.base_price) > 0 ? num(p.sold_price ?? p.final_price ?? p.purchase_price) / num(p.base_price) : null).filter((v) => v != null && Number.isFinite(v));
-    const averageBaseToFinal = priceRatios.length ? priceRatios.reduce((a, b) => a + b, 0) / priceRatios.length : null;
-    const marketProfileAverages = ["Batting-Dominant", "Power-Hitting Profile", "Consistent Run Scorer", "Bowling-Dominant", "Wicket-Taking Profile", "Economical Bowling Profile", "Dual-Strength Contributor"].map((profile) => {
-        const group = soldPlayers.filter((p) => p.profile?.includes(profile)).map((p) => num(p.sold_price ?? p.final_price ?? p.purchase_price)).filter((v) => v > 0);
-        return { profile, average: group.length ? group.reduce((a, b) => a + b, 0) / group.length : null, count: group.length };
-    });
-    const teamLeaders = DIMENSIONS.map((d) => ({ dimension: d, team: [...teamRows].filter((t) => t.strength[d] != null).sort((a, b) => b.strength[d] - a.strength[d])[0] || null }));
-    const bestBalancedTeam = [...teamRows].filter((t) => t.strength.batting != null && t.strength.bowling != null).sort((a, b) => (Math.min(b.strength.batting, b.strength.bowling) + (100 - Math.abs(b.strength.batting - b.strength.bowling)) / 2) - (Math.min(a.strength.batting, a.strength.bowling) + (100 - Math.abs(a.strength.batting - a.strength.bowling)) / 2))[0] || null;
-    const futureForecast = purse ? [1, 1.25, 1.5, 2].map((multiplier) => {
-        const prices = available.map((p) => num(p.base_price)).filter((v) => v > 0).sort((a, b) => a - b).slice(0, purse.slots);
-        const estimated = prices.reduce((sum, price) => sum + Math.max(purse.minPrice, price) * multiplier, 0);
-        return { multiplier, estimated, feasible: prices.length >= purse.slots && estimated <= purse.remaining - purse.reserve };
-    }) : [];
-    const profileStats = [
-        ["Best overall asset", recommendations?.bestOverall, "Best current team-fit score among affordable available players."],
-        ["Best batting asset", recommendations?.bestBatting, "Highest available batting-strength score within your affordable pool."],
-        ["Best bowling asset", recommendations?.bestBowling, "Highest available bowling-strength score within your affordable pool."],
-        ["Best dual-strength asset", recommendations?.bestDual, "At least 60 in both batting and bowling dimensions."],
-        ["Best value asset", recommendations?.bestValue, "Strong team-fit score relative to configured base price."],
-        ["Best power hitter", recommendations?.bestPower, "Highest available power-hitting dimension score."],
-        ["Best wicket-impact asset", recommendations?.bestImpact, "Highest available wicket-impact score."],
-        ["Best economical bowler", recommendations?.bestEconomy, "Highest available economy dimension score."],
-    ];
+    const scarcity = roleOptions.map((role) => ({ role, count: available.filter((p) => roleOf(p) === role).length, teamsNeed: teams.filter((t) => {
+        const c = t.composition.counts;
+        return role === "Batsman" ? c.Batsman < 2 : role === "Bowler" ? c.Bowler < 2 : role === "All-rounder" ? c["All-rounder"] < 1 : c.Wicketkeeper < 1;
+    }).length })).sort((a, b) => (a.count - a.teamsNeed) - (b.count - b.teamsNeed));
+    const topAssets = scoredAvailable.slice(0, 5);
+    const completedCount = teams.filter((t) => t.slots === 0).length;
+    const moneyText = (v) => `₹${money(v)}`;
 
-    return <section className="overflow-hidden rounded-xl border border-border/70 bg-card/60">
-        <button type="button" onClick={() => setExpanded((v) => !v)} className="flex w-full items-center justify-between border-b border-border/60 px-4 py-3 text-left">
-            <div><p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-primary"><BrainCircuit className="h-3.5 w-3.5"/> Live statistical intelligence</p><p className="mt-0.5 text-[10.5px] text-muted-foreground">Role-free player analysis, team strength, market value and purse strategy · public read-only analytics</p></div><span className="text-[10px] text-primary">{expanded ? "Collapse" : "Expand"}</span>
-        </button>
-        {expanded ? <div className="space-y-3 p-3">
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-                <Stat label="Teams" value={teams.length}/><Stat label="Available" value={poolStats?.available ?? available.length}/><Stat label="Sold" value={totalSold}/><Stat label="Unsold" value={poolStats?.unsold ?? unsoldPlayers.length}/><Stat label="Average purchase" value={moneyText(avgPurchase)}/><Stat label="Highest purchase" value={moneyText(highestPurchase)}/>
-            </div>
-            <div className="rounded-lg border border-border/50 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-[11px] font-semibold">Team intelligence selector</p><p className="text-[9px] text-muted-foreground">Select a participating team to see its purse, squad radar and private-to-that-team recommendations.</p></div>{myTeam ? <span className="rounded-md border border-primary/30 bg-primary/10 px-2 py-1.5 text-[10px] text-primary">Your team: {myTeam.team_name}</span> : <select aria-label="Select team for public team analysis" value={activeTeam?.id || ""} onChange={(e) => setActiveTeamId(e.target.value)} className="rounded-md border border-border bg-background px-2 py-1.5 text-[10px]">{teams.map((t) => <option key={t.id} value={t.id}>{t.team_name}</option>)}</select>}</div></div>
-            {activeTeam && purse ? <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                <Stat label="Starting purse" value={moneyText(purse.starting)}/><Stat label="Spent" value={moneyText(purse.spent)}/><Stat label="Remaining purse" value={moneyText(purse.remaining)}/><Stat label="Strategic budget" value={moneyText(purse.strategic)} hint={`${moneyText(purse.reserve)} reserved for minimum-price completion`}/>
-                <Stat label="Squad purchased" value={`${purse.purchased}/${purse.capacity}`}/><Stat label="Remaining slots" value={purse.slots}/><Stat label="Maximum next bid" value={moneyText(purse.maxNext)}/><Stat label="Purse health" value={purse.health} hint={`${purse.utilization ?? 0}% used`}/>
+    return (
+        <section className="overflow-hidden rounded-xl border border-border/70 bg-card/60">
+            <button type="button" onClick={() => setExpanded((v) => !v)} className="flex w-full items-center justify-between border-b border-border/60 px-4 py-3 text-left">
+                <div><p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-primary"><BrainCircuit className="h-3.5 w-3.5"/> Live auction intelligence</p><p className="mt-0.5 text-[10.5px] text-muted-foreground">Dynamic team analysis, player value and squad strategy · visible to bidders and spectators</p></div>
+                <span className="text-[10px] text-primary">{expanded ? "Collapse" : "Expand"}</span>
+            </button>
+            {expanded ? <div className="space-y-3 p-3">
+                <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/50 bg-border/50 sm:grid-cols-4 lg:grid-cols-6">
+                    {[["Teams", teams.length, Users], ["Pool left", poolStats?.available ?? available.length, Activity], ["Sold", sold, Trophy], ["Unsold", unsold, ArrowDownRight], ["Avg. purchase", money(avgPurchase), Coins], ["Highest buy", money(highestPurchase), ArrowUpRight]].map(([label, value, Icon]) => <div key={label} className="bg-card p-3"><p className="flex items-center gap-1 text-[9px] uppercase tracking-wider text-muted-foreground"><Icon className="h-3 w-3"/>{label}</p><p className="num mt-1 text-base font-bold">{value}</p></div>)}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="rounded-lg border border-border/60 bg-background/40 p-3"><p className="text-[10px] uppercase tracking-wider text-muted-foreground">Total expenditure</p><p className="num mt-1 text-lg font-bold">{moneyText(totalSpent)}</p><p className="mt-1 text-[10px] text-muted-foreground">{sold} sold · {avgPurchase ? moneyText(avgPurchase) : "—"} average purchase</p></div>
+                    <div className="rounded-lg border border-border/60 bg-background/40 p-3"><p className="text-[10px] uppercase tracking-wider text-muted-foreground">Purse leaders</p><p className="mt-1 text-[11px]">Most remaining: <strong>{topRemaining?.team_name || "—"}</strong> ({moneyText(topRemaining?.remaining || 0)})</p><p className="mt-1 text-[11px]">Least remaining: <strong>{lowRemaining?.team_name || "—"}</strong> ({moneyText(lowRemaining?.remaining || 0)})</p><p className="mt-1 text-[10px] text-muted-foreground">Squads complete: {completedCount}/{teams.length}</p></div>
+                </div>
+
+                <details open className="rounded-lg border border-primary/30 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><BrainCircuit className="mr-1 inline h-3.5 w-3.5 text-primary"/> Statistical intelligence (no player-role dependency)</summary><div className="space-y-3 p-3"><p className="text-[10px] text-muted-foreground">Percentile-normalized scores are calculated from the current auction's player-stat snapshots. A missing metric is excluded rather than treated as zero. These are analytical comparisons, not actual playing-position labels.</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{[["Batting strength","batting"],["Bowling strength","bowling"],["Consistency","consistency"],["Power hitting","power"],["Bowling impact","impact"],["Bowling economy","economy"],["Leadership","leadership"]].map(([label,key])=><div key={key} className="rounded-lg border border-border/60 bg-card p-2"><p className="text-[9px] uppercase text-muted-foreground">{label}</p><p className="num text-lg font-bold">{activeTeam?.strengths?.[key] ?? 0}/100</p></div>)}</div><div className="grid gap-2 md:grid-cols-2"><div><p className="mb-1 text-[10px] font-semibold">Player statistical profiles</p><div className="max-h-48 space-y-1 overflow-auto">{intelligentPool.filter(p=>["available","nominated"].includes(String(p.status||"").toLowerCase())).slice(0,30).map(p=><div key={p._key} className="flex justify-between gap-2 border-b border-border/40 py-1 text-[10px]"><span className="truncate">{p.full_name || p.player_name || p._key}</span><span className="shrink-0 text-primary">{p.intelligence.profile.join(" · ")}</span></div>)}</div></div><div><p className="mb-1 text-[10px] font-semibold">Player scarcity</p>{scarcityReport(available, teams.map(t=>({strengths:t.strengths}))).map(x=><div key={x.profile} className="flex items-center justify-between gap-2 border-b border-border/40 py-1 text-[10px]"><span>{x.profile}</span><span className="shrink-0">{x.available} available · {x.teamsRequiring} teams · <b>{x.level}</b></span></div>)}</div></div>{activeTeam && <div><p className="mb-1 text-[10px] font-semibold">Purse survival – {activeTeam.team_name}</p><p className="text-[10px] text-muted-foreground">Reserve {moneyText(activeTeam.forecast.reserve)} · Strategic budget {moneyText(activeTeam.forecast.strategic)} · Next bid ceiling {moneyText(activeTeam.forecast.maxNext)} · {activeTeam.forecast.health}</p></div>}{room?.current_lot_key && <div><p className="mb-1 text-[10px] font-semibold">Statistical alternatives to current player</p><div className="grid gap-1 sm:grid-cols-3">{alternativesFor(currentPlayer, available, 3).map(p=><div key={p._key} className="rounded border border-border/50 p-2 text-[10px]"><b>{p.full_name || p.player_name}</b><p>{p.similarity}% similarity · base {moneyText(p.base_price)}</p><p>Bat {Math.round(p.intelligence.batting||0)} · Bowl {Math.round(p.intelligence.bowling||0)}</p></div>)}</div></div>}</div></details>
+
+                <details open className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><Users className="mr-1 inline h-3.5 w-3.5 text-primary"/> Team comparison & squad composition</summary><div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-[10.5px]"><thead className="bg-secondary/40 text-muted-foreground"><tr>{["Team", "Spent", "Purse left", "Squad", "Batting", "Bowling", "Consistency", "Power", "Impact"].map((x) => <th key={x} className="px-2 py-2 font-medium">{x}</th>)}</tr></thead><tbody>{teams.map((t) => <tr key={t.id} className="border-t border-border/40"><td className="px-2 py-2"><button className="font-semibold text-primary" onClick={() => setActiveTeamId(t.id)}>{t.team_name}</button><div className="text-[9px] text-muted-foreground">{t.display_name || "Participant"}</div></td><td className="num px-2">{moneyText(t.spent)}</td><td className="num px-2">{moneyText(t.remaining)}</td><td className="num px-2">{t.players_count}/{room?.max_squad_size || room?.squad_size}</td><td className="px-2">{t.strengths.batting}</td><td className="px-2">{t.strengths.bowling}</td><td className="px-2">{t.strengths.consistency}</td><td className="px-2">{t.strengths.power}</td><td className="px-2">{t.strengths.impact}</td></tr>)}</tbody></table></div></details>
+
+                <details open className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><Sparkles className="mr-1 inline h-3.5 w-3.5 text-primary"/> Suggested player picks – team-specific</summary><div className="p-3"><label className="text-[10px] text-muted-foreground">Analyse team</label><select value={activeTeam?.id || ""} onChange={(e) => setActiveTeamId(e.target.value)} className="ml-2 rounded-md border border-border bg-background px-2 py-1 text-[11px]">{teams.map((t) => <option key={t.id} value={t.id}>{t.team_name}</option>)}</select>{activeTeam && recommendations ? <><p className="mt-2 text-[10px] text-muted-foreground">Budget ceiling per next purchase while preserving minimum-price reserves: {moneyText(maxAffordable(activeTeam.remaining, activeTeam.slots, num(room?.min_player_price)))} · {activeTeam.slots} slots remaining.</p><div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{roleOptions.map((role) => <RecommendationCard key={role} title={`Best ${role}`} player={recommendations.bestFor(role)} reason={recommendations.gaps[role] > 0 ? `Team currently has ${activeTeam.composition.counts[role]} ${role.toLowerCase()} players and still has a role gap.` : `Available depth option; this role is currently less urgent for the squad.`}/>)}</div><div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"><RecommendationCard title="Best overall fit" player={recommendations.bestOverall} reason="Highest role-adjusted statistical score among players affordable within this team's squad and purse constraints."/><RecommendationCard title="Best budget value" player={recommendations.bestBudget} reason="Highest role-adjusted score relative to base price among affordable available players."/><RecommendationCard title="Match-impact pick" player={recommendations.bestMatchWinner} reason="Combines the role-adjusted score with recorded player-of-the-match awards where those records exist."/><RecommendationCard title="Best role alternative" player={recommendations.bestAlternative} reason="An available alternative in the leading recommended player's role, useful when a target becomes too expensive."/></div></> : <p className="mt-2 text-[11px] text-muted-foreground">No bidder team data available.</p>}</div></details>
+
+                <details className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><Trophy className="mr-1 inline h-3.5 w-3.5 text-primary"/> Best assets to buy</summary><div className="grid gap-2 p-3 sm:grid-cols-2 lg:grid-cols-3">{topAssets.map((p) => <RecommendationCard key={p.id} title={`Value asset · ${p._score.role}`} player={p} reason={`Role-adjusted value ${p._score.score}/100. Base price ${moneyText(p.base_price)}; compare with your remaining squad budget and role needs.`}/>)}</div><p className="px-3 pb-3 text-[9.5px] text-muted-foreground">Scores are estimates derived from available auction snapshot statistics; they are not guaranteed future performance.</p></details>
+
+                <details className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><WandSparkles className="mr-1 inline h-3.5 w-3.5 text-primary"/> Best squad combination</summary><div className="p-3"><div className="grid gap-2 sm:grid-cols-3">{["Balanced", "Batting-focused", "Bowling-focused"].map((mode) => { const scenario = buildSquadScenario(mode, activeTeam, scoredAvailable, room); return <div key={mode} className="rounded-lg border border-border/60 bg-background/40 p-3"><p className="text-[11px] font-semibold">{mode} squad</p><p className="mt-1 text-[10px] text-muted-foreground">{scenario.valid ? "Within current purse and squad capacity" : "No complete affordable combination found from the available pool"}</p><ul className="mt-2 space-y-1">{scenario.candidates.map((p) => <li key={p.id} className="text-[10px]">{p.full_name} <span className="text-muted-foreground">· {roleOf(p)} · {moneyText(p.base_price)}</span></li>)}</ul><p className="mt-2 border-t border-border/40 pt-2 text-[10px]">Indicative total: <strong>{moneyText(scenario.cost)}</strong></p></div>; })}</div></div></details>
+
+                <details className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><Shield className="mr-1 inline h-3.5 w-3.5 text-primary"/> Competitor analysis & buying behaviour</summary><div className="grid gap-2 p-3 sm:grid-cols-2">{bidPatterns.map((t) => <div key={t.id} className="rounded-lg border border-border/50 p-3"><div className="flex justify-between gap-2"><strong className="text-[11px]">{t.team_name}</strong><span className="text-[10px] text-muted-foreground">{t.bidCount} recorded bids</span></div><p className="mt-1 text-[10px] text-muted-foreground">Spent {moneyText(t.spent)} · remaining {moneyText(t.remaining)} · {t.slots} slots</p><p className="mt-1 text-[10px]">Squad: {Object.entries(t.composition.counts).filter(([k, v]) => k !== "Other" && v).map(([k, v]) => `${v} ${k}`).join(", ") || "No purchases"}</p><p className="mt-1 text-[10px] text-muted-foreground">Average recorded bid {moneyText(t.avgBid)} · {t.premiumBuys} purchases above base price.</p><p className="mt-1 text-[10px]">{t.slots === 0 ? "Squad complete; no further player slots." : t.remaining > (num(room?.purse_limit) * .45) ? "Higher remaining purchasing power than most teams." : "Limited remaining budget; future purchases need careful allocation."}</p></div>)}</div><p className="px-3 pb-3 text-[9.5px] text-muted-foreground">Buying-behaviour notes describe recorded bids and purchases only; they do not claim to know another team's intentions.</p></details>
+
+                <details open className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><Target className="mr-1 inline h-3.5 w-3.5 text-primary"/> Strategic bid assistant</summary><div className="p-3">{activeTeam && strategy && room?.current_lot_key ? <><p className="text-[11px] font-semibold">{currentPlayer.full_name || room.current_lot_name} · {currentStats.role} · score {currentStats.score}/100</p><div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">{[["Next minimum", moneyText(nextMinimum)], ["Your purse", moneyText(activeTeam.remaining)], ["Maximum affordable", moneyText(strategy.cap)], ["Role alternatives", strategy.alternatives]].map(([label, value]) => <div key={label} className="rounded-md border border-border/50 p-2"><p className="text-[9px] text-muted-foreground">{label}</p><p className="num mt-1 text-[12px] font-semibold">{value}</p></div>)}</div><div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">{[["Conservative", strategy.conservative], ["Balanced", strategy.balanced], ["Aggressive", strategy.aggressive], ["Walk-away", strategy.walkAway]].map(([label, value]) => <div key={label} className="rounded-md border border-border/50 bg-secondary/20 p-2"><p className="text-[9px] text-muted-foreground">{label}</p><p className="num mt-1 text-[13px] font-bold">{moneyText(value)}</p></div>)}</div>{!strategy.canBid ? <p className="mt-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-[10px] text-destructive">Your remaining purse or squad capacity does not support the next valid bid.</p> : num(room.current_high_bid) >= strategy.walkAway ? <p className="mt-2 rounded-md border border-accent/40 bg-accent/10 p-2 text-[10px] text-accent">This player is approaching or above your estimated walk-away price. Consider preserving purse for alternatives.</p> : <p className="mt-2 text-[10px] text-muted-foreground">Estimate considers role need, available same-role alternatives, role-adjusted statistics and minimum-price reserve. Suggested amounts follow the configured increment and never place a bid.</p>}</> : <p className="text-[11px] text-muted-foreground">Select a team and nominate a player to calculate a bid strategy.</p>}</div></details>
+
+                <details className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><Gauge className="mr-1 inline h-3.5 w-3.5 text-primary"/> Player scarcity & nomination strategy</summary><div className="grid gap-2 p-3 sm:grid-cols-2 lg:grid-cols-4">{scarcity.map((item) => <div key={item.role} className="rounded-lg border border-border/50 p-3"><p className="text-[11px] font-semibold">{item.role}</p><p className="num mt-1 text-lg font-bold">{item.count}</p><p className="text-[9.5px] text-muted-foreground">available · {item.teamsNeed} teams still below target</p><p className="mt-1 text-[10px]">{item.count <= item.teamsNeed ? "Scarce – likely role competition." : item.count <= item.teamsNeed + 2 ? "Limited depth – compare alternatives." : "More options currently available."}</p></div>)}</div></details>
+
+                <details className="rounded-lg border border-border/60 bg-background/30"><summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold"><Activity className="mr-1 inline h-3.5 w-3.5 text-primary"/> Live activity signals</summary><div className="space-y-2 p-3">{events.slice(0, 6).map((event) => <div key={event.id} className="border-l-2 border-primary/40 pl-2"><p className="text-[10.5px]">{event.message}</p><p className="text-[9px] text-muted-foreground">{event.actor_name || "Auction system"}</p></div>)}{!events.length ? <p className="text-[10px] text-muted-foreground">No recent auction events.</p> : null}</div></details>
             </div> : null}
-            <div className="grid gap-3 lg:grid-cols-2">
-                {activeTeam ? <RadarPanel title={`${activeTeam.team_name} · squad strength radar`} strength={activeTeam.strength}/> : null}
-                <div className="rounded-lg border border-border/50 p-3"><p className="text-[11px] font-semibold">Purse survival forecast</p>{purse ? <><p className="mt-2 text-[10px]">{purse.health === "Critical" ? "Critical: the team may not be able to fill all remaining slots at the minimum price with the currently affordable pool." : `The team has ${moneyText(purse.strategic)} available for strategic purchases after reserving ${moneyText(purse.reserve)} for its remaining ${purse.slots} slots.`}</p><div className="mt-3 h-2 overflow-hidden rounded-full bg-secondary"><div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(100, purse.utilization)}%` }}/></div><div className="mt-2 grid grid-cols-2 gap-2 text-[10px]"><p>Average available per slot <strong>{moneyText(purse.averageAffordable)}</strong></p><p>Affordable available players <strong>{purse.affordablePlayers}</strong></p></div></> : <p className="mt-2 text-[10px] text-muted-foreground">No team selected.</p>}</div>
-            </div>
-            {purse ? <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Future purchase price scenarios · {activeTeam?.team_name}</p><div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{futureForecast.map((f) => <div key={f.multiplier} className="rounded-md border border-border/40 p-2"><p className="text-[9px] text-muted-foreground">{f.multiplier}× base-price estimate</p><p className="num mt-1 text-[12px] font-semibold">{moneyText(f.estimated)}</p><p className={`mt-1 text-[9px] ${f.feasible ? "text-primary" : "text-destructive"}`}>{f.feasible ? "Within strategic budget" : "Not affordable / insufficient pool"}</p></div>)}</div></div> : null}
-            <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Player scarcity index</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{scarcity.map((s) => <div key={s.name} className="rounded-md border border-border/50 p-2"><div className="flex justify-between gap-2"><p className="text-[10px] font-semibold">{s.name}</p><span className={`text-[9px] ${s.level === "Critical" ? "text-destructive" : "text-muted-foreground"}`}>{s.level}</span></div><p className="num mt-1 text-sm font-bold">{s.available} available / {s.teamsRequiring} teams</p><p className="text-[9px] text-muted-foreground">Teams requiring profile: {s.teams.join(", ") || "None currently identified"}</p><p className="mt-1 text-[9px]">Candidates: {s.candidates.map((p) => p.full_name || p.player_key).join(", ") || "No qualifying candidates"}</p></div>)}</div></div>
-            <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Team comparison</p><div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-[10px]"><thead className="text-muted-foreground"><tr>{["Team / owner", "Squad", "Spent", "Remaining", "Batting", "Bowling", "Power", "Consistency", "Economy"].map((x) => <th key={x} className="border-b border-border/50 px-2 py-2">{x}</th>)}</tr></thead><tbody>{teamRows.map((t) => <tr key={t.id} className="border-b border-border/30"><td className="px-2 py-2"><p className="font-semibold">{t.team_name}</p><p className="text-[8px] text-muted-foreground">{t.display_name || "Owner unavailable"}</p></td><td className="px-2">{t.players_count}/{room?.max_squad_size || room?.squad_size || "—"}</td><td className="px-2">{moneyText(t.spent)}</td><td className="px-2">{moneyText(t.remaining)}</td>{["batting", "bowling", "power", "consistency", "economy"].map((d) => <td key={d} className="px-2">{score(t.strength[d])}</td>)}</tr>)}</tbody></table></div></div>
-            <div className="grid gap-3 lg:grid-cols-2"><div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Team radar comparison</p><div className="grid gap-2 sm:grid-cols-2">{teamRows.slice(0, 4).map((t) => <RadarPanel key={t.id} title={t.team_name} strength={t.strength}/>)}</div><div className="mt-2 grid grid-cols-2 gap-2">{teamLeaders.map(({ dimension, team }) => <p key={dimension} className="rounded bg-background/50 px-2 py-1 text-[9px]">Strongest {LABELS[dimension]}: <strong>{team?.team_name || "Insufficient data"}</strong></p>)}<p className="col-span-2 rounded bg-background/50 px-2 py-1 text-[9px]">Most balanced batting/bowling profile: <strong>{bestBalancedTeam?.team_name || "Insufficient data"}</strong></p></div></div><div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Competitor intelligence</p><div className="space-y-2">{bidPatterns.map((t) => <div key={t.id} className="rounded-md border border-border/40 p-2"><div className="flex justify-between gap-2"><strong className="text-[10px]">{t.team_name}</strong><span className="text-[9px] text-muted-foreground">{t.bidCount} valid bids recorded</span></div><p className="mt-1 text-[9px] text-muted-foreground">{t.players_count} purchased · {t.slots ?? Math.max(0, num(room?.squad_size) - t.players_count)} slots left · {moneyText(t.remaining)} remaining · {t.premiumBuys} purchases above base price</p><p className="mt-1 text-[9px]">Strongest recorded dimensions: {DIMENSIONS.filter((d) => t.strength[d] != null).sort((a, b) => t.strength[b] - t.strength[a]).slice(0, 2).map((d) => LABELS[d]).join(", ") || "Insufficient evidence"}. Weakest: {DIMENSIONS.filter((d) => t.strength[d] != null).sort((a, b) => t.strength[a] - t.strength[b]).slice(0, 2).map((d) => LABELS[d]).join(", ") || "Insufficient evidence"}.</p></div>)}</div><p className="mt-2 text-[9px] text-muted-foreground">Competitor observations are based on public purchases and bid records; future intentions are not asserted.</p></div></div>
-            <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Team-specific best assets to buy</p>{activeTeam && recommendations ? <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{profileStats.map(([title, p, reason]) => <PlayerCard key={title} title={title} player={p} reason={reason}/>)}</div> : <p className="text-[10px] text-muted-foreground">Select a team to view recommendations.</p>}</div>
-            {activeTeam ? <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Current purchased squad · {activeTeam.team_name}</p>{activeTeam.squad.length ? <div className="flex flex-wrap gap-2">{activeTeam.squad.map((p) => <span key={p.player_key} className="rounded-md border border-border/50 bg-background/50 px-2 py-1 text-[9px]">{p.full_name || p.player_name || p.player_key} · {moneyText(p.purchase_price)}</span>)}</div> : <p className="text-[9px] text-muted-foreground">No players purchased yet.</p>}</div> : null}
-            <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Best squad combinations</p><div className="grid gap-2 sm:grid-cols-3">{strategies.map((s) => <div key={s.label} className="rounded-md border border-border/50 p-3"><p className="text-[10px] font-semibold">{s.label}</p><p className="mt-1 text-[9px] text-muted-foreground">{s.complete ? "Budget-feasible combination" : "Partial combination only"}</p><ul className="mt-2 space-y-1">{s.picks.map((p) => <li key={p.player_key} className="text-[9px]">{p.full_name || p.player_key} · {moneyText(p.base_price)}</li>)}</ul><p className="mt-2 border-t border-border/40 pt-2 text-[9px]">Estimated future cost: <strong>{moneyText(s.estimatedCost)}</strong></p><p className="mt-1 text-[9px] text-muted-foreground">{s.reason}</p></div>)}</div><p className="mt-2 text-[9px] text-muted-foreground">Recommendations show remaining purchases only. Existing purchases remain part of the team radar and purse calculations. Future winning prices can exceed base-price estimates.</p></div>
-            <div className="grid gap-3 lg:grid-cols-2"><div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Player alternative finder</p>{currentPlayer ? <><p className="text-[10px]">Current player: <strong>{currentPlayer.full_name || currentPlayer.player_key}</strong> · current bid {moneyText(currentBid)}</p><div className="mt-2 space-y-2">{alternatives.map((a) => <div key={a.player.player_key} className="rounded-md border border-border/40 p-2"><div className="flex justify-between gap-2"><strong className="text-[10px]">{a.player.full_name || a.player.player_key}</strong><span className="text-[10px] text-primary">{a.similarity}% similar</span></div><p className="mt-1 text-[9px] text-muted-foreground">Base {moneyText(a.player.base_price)} · batting {score(a.player.intelligence?.batting)} · bowling {score(a.player.intelligence?.bowling)} · value {score(a.player.intelligence?.overall)}</p><p className="text-[9px]">Base price difference: {moneyText(a.priceDifference)} · {a.player.profile?.join(", ")}</p></div>)}</div></> : <p className="text-[10px] text-muted-foreground">No player is currently nominated.</p>}</div><div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Auction market tracker</p><div className="grid grid-cols-2 gap-2"><Stat label="Average sold price" value={market.average == null ? "—" : moneyText(market.average)}/><Stat label="Median sold price" value={market.median == null ? "—" : moneyText(market.median)}/><Stat label="Highest sold price" value={market.highest == null ? "—" : moneyText(market.highest)}/><Stat label="Lowest sold price" value={market.lowest == null ? "—" : moneyText(market.lowest)}/></div><p className="mt-2 text-[9px] text-muted-foreground">Comparable completed purchases: {comparableCount} · estimate confidence: {market.confidence}</p>{market.comparableAverage != null ? <p className="mt-1 text-[10px]">Comparable average: <strong>{moneyText(market.comparableAverage)}</strong>{market.overpriced ? " · Current bid is materially above this small comparable sample." : " · No strong overpriced signal from the current comparable sample."}</p> : null}<p className="mt-1 text-[9px] text-muted-foreground">Average final-price / base-price ratio: {averageBaseToFinal == null ? "—" : `${averageBaseToFinal.toFixed(2)}×`}</p><div className="mt-3 h-44">{marketTrend.length ? <ResponsiveContainer width="100%" height="100%"><BarChart data={marketTrend}><CartesianGrid strokeDasharray="3 3" opacity={.15}/><XAxis dataKey="name" tick={{ fontSize: 8 }}/><YAxis tick={{ fontSize: 8 }}/><Tooltip formatter={(v) => moneyText(v)}/><Bar dataKey="price" fill="#10b981" radius={[3,3,0,0]}/></BarChart></ResponsiveContainer> : <p className="pt-12 text-center text-[9px] text-muted-foreground">No completed purchases to plot yet.</p>}</div><div className="mt-2 grid grid-cols-2 gap-1">{marketProfileAverages.map((x) => <p key={x.profile} className="text-[9px] text-muted-foreground">{x.profile}: <strong className="text-foreground">{x.average == null ? "—" : moneyText(x.average)}</strong> ({x.count})</p>)}</div></div></div>
-            <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Strategic bid assistant</p>{activeTeam && currentPlayer && strategy ? <><p className="text-[10px] font-semibold">{currentPlayer.full_name || currentPlayer.player_key} · statistical profile: {currentPlayer.profile?.join(", ") || "Insufficient evidence"}</p><p className="mt-1 text-[9px] text-muted-foreground">Batting {score(currentPlayer.intelligence?.batting)} · Bowling {score(currentPlayer.intelligence?.bowling)} · Consistency {score(currentPlayer.intelligence?.consistency)} · Power {score(currentPlayer.intelligence?.power)} · Impact {score(currentPlayer.intelligence?.impact)} · Economy {score(currentPlayer.intelligence?.economy)} · Leadership {score(currentPlayer.intelligence?.leadership)}</p><div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4"><Stat label="Next minimum" value={moneyText(nextMinimum)}/><Stat label="Current bid" value={moneyText(currentBid)}/><Stat label="Maximum affordable" value={moneyText(strategy.maxAffordable)}/><Stat label="Player value score" value={score(currentPlayer.intelligence?.overall)}/></div><div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">{[["Conservative", strategy.conservative], ["Balanced", strategy.balanced], ["Aggressive", strategy.aggressive], ["Walk-away", strategy.walkAway]].map(([label, v]) => <Stat key={label} label={label} value={moneyText(v)}/>)}</div><p className="mt-2 text-[9px] text-muted-foreground">The estimate uses team statistical gaps, available alternatives, observed market prices, current bid increment and the minimum-price purse reserve. These are decision aids, not bids or guaranteed valuations.</p>{!strategy.canBid ? <p className="mt-2 text-[10px] text-destructive">The selected team cannot safely place the next valid bid while preserving its configured squad reserve.</p> : currentBid >= strategy.walkAway ? <p className="mt-2 rounded-md bg-destructive/10 p-2 text-[10px] text-destructive">This player has reached or exceeded the estimated walk-away price. Consider available alternatives.</p> : null}</> : <p className="text-[10px] text-muted-foreground">Select a team and nominate a player to calculate a bid strategy.</p>}</div>
-            <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Player statistical profiles</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{scoredPool.slice(0, 12).map((p) => <div key={p.player_key} className="rounded-md border border-border/40 p-2"><p className="text-[10px] font-semibold">{p.full_name || p.player_key}</p><p className="mt-1 text-[9px] text-muted-foreground">{p.profile.join(" · ")}</p><p className="mt-1 text-[9px]">Bat {score(p.intelligence.batting)} · Bowl {score(p.intelligence.bowling)} · Consistency {score(p.intelligence.consistency)} · Power {score(p.intelligence.power)}</p><p className="mt-1 text-[9px] text-muted-foreground">{p.dataConfidence}</p></div>)}</div></div>
-            <div className="rounded-lg border border-border/50 p-3"><p className="mb-2 text-[11px] font-semibold">Recent auction events</p><div className="space-y-1">{events.slice(0, 6).map((e) => <p key={e.id} className="border-l-2 border-primary/40 pl-2 text-[9px]">{e.message}</p>)}{!events.length ? <p className="text-[9px] text-muted-foreground">No recent events.</p> : null}</div></div>
-        </div> : null}
-    </section>;
+        </section>
+    );
 }

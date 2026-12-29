@@ -1,16 +1,11 @@
-import { createServerFn, createServerOnlyFn } from "@tanstack/react-start";
+import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteCompletedAuction } from "@/lib/auction-calculations";
+import { publishRoomUpdate, permanentlyDeleteCompletedAuction, countRegisteredUsers, isGlobalSuperAdminAccount } from "@/lib/db.server";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteAuction, canForceEndAuction, canEndAuction, summarizeSquadCompletion } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
-const publishRoomUpdate = createServerOnlyFn(async (...args) => {
-    // Keep the Cloudflare/D1 module inside a server-only execution boundary.
-    const { publishRoomUpdate: publish } = await import("@/lib/db.server");
-    return publish(...args);
-});
-
 const DEFAULTS = {
     bidTimerSeconds: 60,
     resetTimerSeconds: 10,
@@ -46,7 +41,7 @@ async function myParticipant(db, room, userId) {
 }
 
 function canControlRoom(room, user) {
-    return user.role === "host"
+    return user.role === "GLOBAL_SUPER_ADMIN"
         || room.host_user_id === user.id
         || room.created_by === user.id;
 }
@@ -61,8 +56,9 @@ function publicRoomState(room) {
         "last_bid_extended_at", "timer_extension_count", "base_bid_increment", "bid_increment_mode", "fixed_bid_increment",
         "allowed_bid_multipliers", "minimum_custom_bid_increment", "flexible_custom_bidding", "custom_bidding_enabled",
         "min_player_price", "squad_size", "max_squad_size", "min_squad_size", "all_in_enabled", "lot_started_at", "timer_state", "recent_bids",
-        "unsold_round_started", "last_sold_name", "last_sold_price", "last_sold_to",
+        "unsold_round_started", "auction_round", "first_round_sold_count", "second_round_sold_count", "unsold_round_total", "last_sold_name", "last_sold_price", "last_sold_to",
         "bidder_hold_enabled", "bidder_hold_count", "bidder_hold_seconds", "current_lot_holds_used", "active_hold_by",
+        "end_mode", "end_reason", "ended_at", "ended_by", "was_force_ended", "force_end_reason", "completed_round_history",
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
 }
@@ -74,7 +70,7 @@ async function calculateMaximumBid(db, room, participant, currentPlayerKey = roo
     if (maxSlots <= 0) return { amount: 0, insufficientPool: false };
 
     const playerPage = await db.entities.AuctionPlayerPool.filter(
-        { room_id: room.id, status: "available" },
+        { room_id: room.id, status: "available", auction_round: Math.max(1, Number(room.auction_round || 1)) },
         { sort: "base_price", limit: 500 },
     );
     const players = (playerPage.items || playerPage).filter((p) =>
@@ -133,54 +129,94 @@ async function casRoom(db, room, patch) {
 
 async function nextAvailableLot(db, room, excludeKey) {
     const rows = await db.entities.AuctionPlayerPool.filter(
-        { room_id: room.id, status: "available" },
+        { room_id: room.id, status: "available", auction_round: Math.max(1, Number(room.auction_round || 1)) },
         { sort: "nomination_order", limit: 25 },
     );
     const items = rows.items || rows;
     return items.find((p) => p.player_key !== excludeKey) || null;
 }
 
-async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shouldBroadcast = true) {
-    if (room.unsold_round_started) return { ok: false, reason: "already_started" };
+async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shouldBroadcast = true, selectedPlayerIds = []) {
+    const currentRound = Math.max(1, Number(room.auction_round || 1));
+    const nextRound = currentRound + 1;
     const availablePage = await db.entities.AuctionPlayerPool.filter(
-        { room_id: room.id, status: "available" }, { limit: 1 },
+        { room_id: room.id, status: "available", auction_round: currentRound }, { limit: 1 },
     );
-    if ((availablePage.items || availablePage).length) return { ok: false, reason: "available_remaining" };
+    if (String(room.status || "").toUpperCase() !== "AUCTION_COMPLETED" && (availablePage.items || availablePage).length) return { ok: false, reason: "available_remaining" };
     const page = await db.entities.AuctionPlayerPool.filter(
         { room_id: room.id, status: "unsold" },
         { sort: "nomination_order", limit: 5000 },
     );
-    const unsold = page.items || page;
+    // A player can enter a later round only if it was unsold in the immediately
+    // preceding round. Sold, skipped, or previously assigned players never return.
+    const eligible = (page.items || page).filter((player) =>
+        player.status === "unsold" && Number(player.auction_round || 1) === currentRound
+        && !player.sold_to && !player.winning_participant_id,
+    );
+    if (!eligible.length) return { ok: false, reason: "none" };
+    const requested = [...new Set((selectedPlayerIds || []).map(String))];
+    const unsold = requested.length ? eligible.filter((player) => requested.includes(String(player.id))) : eligible;
+    if (requested.length && unsold.length !== requested.length) return { ok: false, reason: "invalid_selection" };
     if (!unsold.length) return { ok: false, reason: "none" };
-    const updates = unsold.map((player, index) => ({
+    const history = Array.isArray(room.unsold_round_history) ? room.unsold_round_history : [];
+    const nextHistory = [
+        ...history.filter((entry) => Number(entry.round) !== currentRound),
+        { round: currentRound, eligible: eligible.length, selected: unsold.length, completed_at: Date.now() },
+    ];
+    // Claim the next round with room CAS so concurrent host clicks/settlement
+    // cannot activate the same pool twice.
+    const completedRoundHistory = Array.isArray(room.completed_round_history) ? room.completed_round_history : [];
+    const claimed = await casRoom(db, room, {
+        ...(String(room.status || "").toUpperCase() === "AUCTION_COMPLETED" ? {
+            status: "AUCTION_LIVE",
+            previous_completed_at: room.ended_at || Date.now(),
+            previous_end_mode: room.end_mode || "normal",
+            ended_at: 0,
+            ended_by: "",
+            end_reason: "",
+            end_mode: "",
+            was_force_ended: false,
+            force_end_reason: "",
+        } : {}),
+        unsold_round_started: true,
+        auction_round: nextRound,
+        first_round_sold_count: Number(room.first_round_sold_count ?? room.sold_count ?? 0),
+        second_round_sold_count: Number(room.second_round_sold_count || 0),
+        unsold_round_total: unsold.length,
+        unsold_count: Math.max(0, eligible.length - unsold.length),
+        unsold_round_started_at: Date.now(),
+        unsold_round_history: nextHistory,
+        completed_round_history: completedRoundHistory,
+        round_sold_counts: { ...(room.round_sold_counts || {}), [String(currentRound)]: Number(room.round_sold_counts?.[String(currentRound)] || 0) },
+    });
+    if (!claimed) return { ok: false, reason: "already_started" };
+    const selectedSet = new Set(unsold.map((player) => String(player.id)));
+    const updates = eligible.map((player, index) => ({
         id: player.id,
-        status: "available",
-        nomination_order: index + 1,
-        queue_status: "queued",
+        status: selectedSet.has(String(player.id)) ? "available" : "unsold",
+        auction_round: nextRound,
+        ...(selectedSet.has(String(player.id)) ? { nomination_order: index + 1, queue_status: "queued" } : {}),
+        reauction_available: true,
+        unsold_reason: player.unsold_reason || `Unsold in round ${currentRound}`,
     }));
     for (let i = 0; i < updates.length; i += 100) {
         await db.entities.AuctionPlayerPool.bulkUpdate(updates.slice(i, i + 100));
     }
-    await db.entities.AuctionRoom.update(room.id, {
-        unsold_round_started: true,
-        unsold_count: 0,
-        unsold_round_started_at: Date.now(),
-        auction_version: Number(room.auction_version || 0) + 1,
-    });
     const fresh = await db.entities.AuctionRoom.get(room.id);
     const first = await nextAvailableLot(db, fresh, "");
     if (first) await openLot(db, fresh, first, shouldBroadcast);
-    await logEvent(db, room.id, "unsold_round_started", `Second-chance auction started with ${unsold.length} unsold players`, actorName);
-    return { ok: true, count: unsold.length };
+    await logEvent(db, room.id, "unsold_round_started", `Unsold round ${nextRound} started with ${unsold.length} eligible players`, actorName);
+    if (shouldBroadcast) await publishRoomUpdate(room.room_code, { type: "unsold_round_started", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
+    return { ok: true, count: unsold.length, round: nextRound };
 }
 
 async function openLot(db, room, player, shouldBroadcast = true) {
-    // Open-bid lots always begin with the full 60-second clock. The 15-second
-    // anti-sniping window is applied only after an accepted bid in the final window.
+    // Open-bid lots use the host-configured initial timer. Accepted bids reset
+    // the clock using reset_timer_seconds, with the final-window override below.
     const serverNow = Date.now();
     const deadline = room.auction_type === "sealed"
         ? serverNow + (room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds) * 1000
-        : getInitialOpenBidDeadline(serverNow);
+        : getInitialOpenBidDeadline(serverNow, room.bid_timer_seconds || DEFAULTS.bidTimerSeconds);
     const patch = {
         lot_started_at: serverNow,
         timer_state: "running",
@@ -201,6 +237,7 @@ async function openLot(db, room, player, shouldBroadcast = true) {
         hold_ends_at: 0,
         active_hold_by: "",
         lot_ends_at: deadline,
+        ...(player.status === "unsold" ? { unsold_count: Math.max(0, Number(room.unsold_count || 0) - 1) } : {}),
     };
     const updated = await casRoom(db, room, patch);
     if (updated) {
@@ -218,13 +255,13 @@ export const createRoom = createServerFn({ method: "POST" })
         auctionType: z.enum(["open", "sealed"]),
         visibility: z.enum(["private", "public"]).default("private"),
         purseLimit: z.number().min(100).max(100000),
-        squadSize: z.number().min(5).max(15),
-        minSquadSize: z.number().int().min(5).max(15).optional(),
-        maxSquadSize: z.number().int().min(5).max(15).optional(),
+        squadSize: z.number().int().min(1).max(15),
+        minSquadSize: z.number().int().min(1).max(15).optional(),
+        maxSquadSize: z.number().int().min(1).max(15).optional(),
         reservePlayers: z.number().min(0).max(200),
         maxBidders: z.number().min(2).max(10),
-        bidTimerSeconds: z.number().min(5).max(120),
-        resetTimerSeconds: z.number().min(3).max(120),
+        bidTimerSeconds: z.number().int().min(1).max(600),
+        resetTimerSeconds: z.number().int().min(1).max(600),
         sealedDurationSeconds: z.number().min(5).max(300),
         minPlayerPrice: z.number().min(1).max(500),
         autoNominate: z.boolean().default(true),
@@ -236,7 +273,7 @@ export const createRoom = createServerFn({ method: "POST" })
         fixedBidIncrement: z.number().int().min(1).max(1000000).default(5),
         allowedBidMultipliers: z.array(z.number().positive()).min(1).default([1, 2, 3, 5, 10]),
         allInEnabled: z.boolean().default(true),
-        countdownExtensionSeconds: z.number().min(0).max(120).default(15),
+        countdownExtensionSeconds: z.number().int().min(0).max(600).default(15),
         customBiddingEnabled: z.boolean().default(true),
         flexibleCustomBidding: z.boolean().default(true),
         minimumCustomBidIncrement: z.number().int().min(1).max(1000000).default(5),
@@ -268,26 +305,17 @@ export const createRoom = createServerFn({ method: "POST" })
                 playing_role: m.playing_role || "",
                 batting_style: m.batting_style || "",
                 bowling_style: m.bowling_style || "",
-                // Preserve source nulls. A missing statistic is not a zero-performance record.
-                not_outs: m.not_outs ?? null,
-                runs: m.runs ?? null,
-                highest_score: m.highest ?? null,
-                batting_average: m.batting_avg ?? null,
-                strike_rate: m.batting_sr ?? null,
-                thirties: m.thirties ?? null,
-                fifties: m.fifties ?? null,
-                fours: m.fours ?? null,
-                sixes: m.sixes ?? null,
-                ducks: m.ducks ?? null,
-                wickets: m.wickets ?? null,
-                bowling_best: m.bowling_best ?? null,
-                three_wickets: m.three_wickets ?? null,
-                five_wickets: m.five_wickets ?? null,
-                economy_rate: m.economy ?? null,
-                bowling_strike_rate: m.bowling_sr ?? null,
-                bowling_average: m.bowling_avg ?? null,
-                captaincy_matches: m.captaincy_matches ?? null,
-                captaincy_win_percentage: m.captaincy_win_percentage ?? null,
+                runs: m.runs ?? 0,
+                highest_score: m.highest ?? 0,
+                batting_average: m.batting_avg ?? 0,
+                strike_rate: m.batting_sr ?? 0,
+                fours: m.fours ?? 0,
+                sixes: m.sixes ?? 0,
+                fifties: m.fifties ?? 0,
+                wickets: m.wickets ?? 0,
+                economy_rate: m.economy ?? 0,
+                bowling_average: m.bowling_avg ?? 0,
+                bowling_strike_rate: m.bowling_sr ?? 0,
             }));
 
         if (!records.length) return { ok: false, error: "No available players found in the central player database. Import or select at least one player." };
@@ -333,7 +361,7 @@ export const createRoom = createServerFn({ method: "POST" })
             max_squad_size: maxSquadSize,
             reserve_players: data.reservePlayers,
             pool_size: poolRows.length,
-            bid_timer_seconds: data.auctionType === "open" ? 60 : data.bidTimerSeconds,
+            bid_timer_seconds: data.bidTimerSeconds,
             reset_timer_seconds: data.resetTimerSeconds,
             sealed_duration_seconds: data.sealedDurationSeconds,
             min_player_price: data.minPlayerPrice,
@@ -343,7 +371,7 @@ export const createRoom = createServerFn({ method: "POST" })
             fixed_bid_increment: data.fixedBidIncrement,
             allowed_bid_multipliers: [...new Set(data.allowedBidMultipliers)].sort((a, b) => a - b),
             all_in_enabled: data.allInEnabled,
-            countdown_extension_seconds: data.auctionType === "open" ? 15 : data.countdownExtensionSeconds,
+            countdown_extension_seconds: data.countdownExtensionSeconds,
             custom_bidding_enabled: data.customBiddingEnabled,
             flexible_custom_bidding: data.flexibleCustomBidding,
             minimum_custom_bid_increment: data.minimumCustomBidIncrement,
@@ -354,6 +382,10 @@ export const createRoom = createServerFn({ method: "POST" })
             active_hold_by: "",
             hold_ends_at: 0,
             unsold_round_started: false,
+            auction_round: 1,
+            first_round_sold_count: 0,
+            second_round_sold_count: 0,
+            unsold_round_total: 0,
             unsold_total_count: 0,
             participant_count: 0,
             bidder_count: 0,
@@ -385,27 +417,26 @@ export const createRoom = createServerFn({ method: "POST" })
                 fielding_score: r.fielding_score,
                 experience_score: r.experience_score,
                 recognition_score: r.recognition_score,
-                not_outs: r.not_outs ?? null,
-                runs: r.runs ?? null,
-                highest_score: r.highest_score ?? null,
-                batting_average: r.batting_average ?? null,
-                strike_rate: r.strike_rate ?? null,
-                thirties: r.thirties ?? null,
-                fifties: r.fifties ?? null,
-                fours: r.fours ?? null,
-                sixes: r.sixes ?? null,
-                ducks: r.ducks ?? null,
-                wickets: r.wickets ?? null,
-                bowling_best: r.bowling_best ?? null,
-                three_wickets: r.three_wickets ?? null,
-                five_wickets: r.five_wickets ?? null,
-                economy_rate: r.economy_rate ?? null,
-                bowling_average: r.bowling_average ?? null,
-                bowling_strike_rate: r.bowling_strike_rate ?? null,
-                captaincy_matches: r.captaincy_matches ?? null,
-                captaincy_win_percentage: r.captaincy_win_percentage ?? null,
+                matches: r.matches || 0,
+                runs: r.runs || 0,
+                highest_score: r.highest_score || 0,
+                batting_average: r.batting_average || 0,
+                strike_rate: r.strike_rate || 0,
+                fours: r.fours || 0,
+                sixes: r.sixes || 0,
+                fifties: r.fifties || 0,
+                hundreds: r.hundreds || 0,
+                wickets: r.wickets || 0,
+                economy_rate: r.economy_rate || 0,
+                bowling_average: r.bowling_average || 0,
+                bowling_strike_rate: r.bowling_strike_rate || 0,
+                catches: r.catches || 0,
+                stumpings: r.stumpings || 0,
+                run_outs: r.run_outs || 0,
+                player_of_match_awards: r.player_of_match_awards || 0,
                 data_quality: r.data_quality,
                 status: "available",
+                auction_round: 1,
                 nomination_order: idx + 1,
             };
         });
@@ -438,6 +469,7 @@ export const createRoom = createServerFn({ method: "POST" })
         });
         await db.entities.AuctionRoom.update(room.id, { participant_count: 1, bidder_count: 1, spectator_count: 0 });
         await logEvent(db, room.id, "room_created", `${data.teamName} opened the room`, data.teamName);
+        await publishRoomUpdate(room.room_code, { type: "room_created", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
 
         return {
             ok: true,
@@ -524,6 +556,7 @@ export const joinRoom = createServerFn({ method: "POST" })
             joined_at: new Date().toISOString(),
         });
         await logEvent(db, room.id, "participant_joined", `${data.teamName} joined the room`, data.teamName);
+        await publishRoomUpdate(room.room_code, { type: "participant_joined", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true, roomCode: room.room_code, participantId: participant.id };
     });
 
@@ -553,6 +586,7 @@ export const leaveRoom = createServerFn({ method: "POST" })
             });
         }
         await logEvent(db, room.id, "participant_left", `${me.team_name} left the room`, me.team_name);
+        await publishRoomUpdate(room.room_code, { type: "participant_left", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -563,10 +597,17 @@ export const getRoomState = createServerFn({ method: "POST" })
         const db = context.getDB().asServiceRole;
         const user = context.user;
         let room = await loadRoom(db, data.roomCode);
-        if (!room) return { ok: false, error: "Room not found." };
+        if (!room) {
+            const deletedPage = await db.entities.AuctionDeletionAudit.filter({ room_code: String(data.roomCode).toUpperCase() }, { sort: "-created_date", limit: 1 }).catch(() => ({ items: [] }));
+            const deletion = (deletedPage.items || deletedPage)[0];
+            if (deletion?.deleting_user_role === "GLOBAL_SUPER_ADMIN") {
+                return { ok: false, deleted: true, error: "This auction has been deleted by the Super Admin." };
+            }
+            return { ok: false, error: "Room not found." };
+        }
 
         // Repair legacy active lots whose deadline was persisted in epoch seconds.
-        // If an active, never-bid lot has no deadline, start one fresh 60s clock
+        // If an active lot has no deadline, recover it using its saved initial timer
         // exactly once using the room CAS; never restart a lot that already has bids.
         if (room.status === "AUCTION_LIVE" && ["live", "sealed"].includes(room.current_lot_status)) {
             const storedDeadline = Number(room.lot_ends_at || 0);
@@ -584,7 +625,7 @@ export const getRoomState = createServerFn({ method: "POST" })
                 timerPatch = {
                     lot_ends_at: room.auction_type === "sealed"
                         ? serverNow + Math.max(1, Number(room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds)) * 1000
-                        : getInitialOpenBidDeadline(serverNow),
+                        : getInitialOpenBidDeadline(serverNow, room.bid_timer_seconds || DEFAULTS.bidTimerSeconds),
                     lot_started_at: Number(room.lot_started_at || serverNow),
                     timer_state: "running",
                 };
@@ -616,14 +657,14 @@ export const getRoomState = createServerFn({ method: "POST" })
                 room = await loadRoom(db, data.roomCode);
             }
         }
-        if (room.status === "DELETED" || room.deletion_status === "deleted") {
+        if (room.status === "DELETED" || ["pending", "deleted"].includes(room.deletion_status)) {
             return {
                 ok: false,
                 deleted: true,
-                error: context.user.role === "host"
-                    ? "This auction has been removed by the Host."
-                    : room.deleted_by_role === "host"
-                        ? "This auction has been removed by the Host."
+                error: context.user.role === "GLOBAL_SUPER_ADMIN"
+                    ? "This auction has been deleted by the Super Admin."
+                    : room.deleted_by_role === "GLOBAL_SUPER_ADMIN"
+                        ? "This auction has been deleted by the Super Admin."
                         : "This auction has been deleted by its creator.",
                 deletedByRole: room.deleted_by_role || "",
             };
@@ -635,10 +676,22 @@ export const getRoomState = createServerFn({ method: "POST" })
             { room_id: room.id, is_spectator: false }, { sort: "joined_at", limit: 20 },
         );
         const participants = bidderPage.items || bidderPage;
+        const adminSpectatorPage = user.role === "GLOBAL_SUPER_ADMIN"
+            ? await db.entities.AuctionParticipant.filter({ room_id: room.id, is_spectator: true }, { sort: "joined_at", limit: 10000 })
+            : { items: [] };
+        const adminSpectators = adminSpectatorPage.items || adminSpectatorPage;
         const me = await myParticipant(db, room, user.id);
         if (me && me.is_spectator && !participants.some((p) => p.id === me.id)) participants.push(me);
         const isHost = canControlRoom(room, user);
-        const isMember = !!me || isHost || user.role === "admin";
+        const isSuperAdmin = await isGlobalSuperAdminAccount(user.id);
+        const isCreator = String(room.created_by || '') === String(user.id);
+        const verifiedUser = { ...user, role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : "user" };
+        const roomStatus = String(room.status || "").toUpperCase();
+        const forceEndStateEligible = ["WAITING", "READY", "SCHEDULED", "UPCOMING", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(roomStatus);
+        const canForceEnd = forceEndStateEligible && canForceEndAuction(room, verifiedUser);
+        const normalEndStateEligible = ["AUCTION_LIVE", "AUCTION_PAUSED"].includes(roomStatus);
+        const canEnd = canForceEnd || (normalEndStateEligible && canEndAuction(room, verifiedUser));
+        const isMember = !!me || isHost;
 
         // Presence is refreshed at most once every 45s — never on every poll.
         const now = Date.now();
@@ -678,7 +731,7 @@ export const getRoomState = createServerFn({ method: "POST" })
                 : { items: [] };
             mySquad = squadPage.items || squadPage;
             const queuePage = await db.entities.AuctionPlayerPool.filter(
-                { room_id: room.id, status: "available" },
+                { room_id: room.id, status: "available", auction_round: Math.max(1, Number(room.auction_round || 1)) },
                 { sort: "nomination_order", limit: 8 },
             );
             queue = queuePage.items || queuePage;
@@ -759,9 +812,14 @@ export const getRoomState = createServerFn({ method: "POST" })
                 && (room.lot_ends_at || 0) <= Date.now(),
             room,
             participants,
+            adminSpectators,
             highestBidder,
             me,
             isHost,
+            isCreator,
+            isSuperAdmin,
+            canEnd,
+            canForceEnd,
             isMember,
             lot,
             queue,
@@ -820,7 +878,7 @@ export const startAuction = createServerFn({ method: "POST" })
 
         if (room.auto_nominate) {
             const poolPage = await db.entities.AuctionPlayerPool.filter(
-                { room_id: room.id, status: "available" },
+                { room_id: room.id, status: "available", auction_round: 1 },
                 { limit: 500 },
             );
             const pool = poolPage.items || poolPage;
@@ -836,6 +894,7 @@ export const startAuction = createServerFn({ method: "POST" })
             const first = await nextAvailableLot(db, updated, "");
             if (first) await openLot(db, updated, first);
         }
+        await publishRoomUpdate(room.room_code, { type: "auction_started", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -848,7 +907,7 @@ export const nominatePlayer = createServerFn({ method: "POST" })
         if (!room) return { ok: false, error: "Room not found." };
         if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can nominate players." };
         if (room.status !== "AUCTION_LIVE") return { ok: false, error: "The auction is not live." };
-        if (["live", "sealed", "settling"].includes(room.current_lot_status)) {
+        if (!["AUCTION_COMPLETED", "COMPLETED"].includes(String(room.status || "").toUpperCase()) && ["live", "sealed", "settling"].includes(room.current_lot_status)) {
             return { ok: false, error: "Finish the current lot first." };
         }
 
@@ -857,7 +916,8 @@ export const nominatePlayer = createServerFn({ method: "POST" })
             const page = await db.entities.AuctionPlayerPool.filter({ room_id: room.id, player_key: data.playerKey }, { limit: 1 });
             player = (page.items || page)[0];
             if (!player) return { ok: false, error: "Player is not in this pool." };
-            if (player.status === "sold") return { ok: false, error: "That player has already been sold." };
+            if (player.status === "sold" || player.sold_to || player.winning_participant_id) return { ok: false, error: "That player has already been sold." };
+            if (Number(player.auction_round || 1) !== Math.max(1, Number(room.auction_round || 1))) return { ok: false, error: "That player is not part of the current auction round." };
             if (player.status === "nominated") return { ok: false, error: "That player is already nominated." };
         } else {
             player = await nextAvailableLot(db, room, "");
@@ -908,11 +968,12 @@ export const skipOrUnsoldPlayer = createServerFn({ method: "POST" })
             const next = await nextAvailableLot(db, fresh, room.current_lot_key);
             if (next) {
                 await openLot(db, fresh, next);
-            } else if (!fresh.unsold_round_started && Number(fresh.unsold_count || 0) > 0) {
+            } else if (Number(fresh.unsold_count || 0) > 0) {
                 const participantsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
                 const stillBuying = (participantsPage.items || participantsPage).some((participant) =>
                     !participant.is_spectator && participant.participant_role !== "spectator"
-                    && Number(participant.players_count || 0) < Number(fresh.squad_size || 0),
+                    && Number(participant.players_count || 0) < Number(fresh.min_squad_size || fresh.squad_size || 0)
+                    && Number(participant.players_count || 0) < Number(fresh.max_squad_size || fresh.squad_size || 0),
                 );
                 if (stillBuying) await reactivateUnsoldPlayers(db, fresh, context.user.full_name || "Auctioneer");
             }
@@ -1039,6 +1100,7 @@ export const placeBid = createServerFn({ method: 'POST' })
                 room_id: room.id, player_key: room.current_lot_key, player_name: room.current_lot_name,
                 bidder_id: me.id, bidder_user_id: user.id, bidder_name: me.display_name,
                 team_name: me.team_name, bid_amount: acceptedAmount, bid_sequence: Number(room.lot_seq || 0) + 1,
+                auction_round: Math.max(1, Number(room.auction_round || 1)),
                 sealed: false, idempotency_key: data.idempotencyKey, status: 'winning',
             };
             updated = await db.entities.AuctionRoom.atomicPlaceBid(room.id, Number(room.lot_seq || 0), {
@@ -1124,6 +1186,7 @@ export const submitSealedBid = createServerFn({ method: "POST" })
             team_name: me.team_name,
             bid_amount: data.amount,
             bid_sequence: 0,
+            auction_round: Math.max(1, Number(room.auction_round || 1)),
             sealed: true,
             idempotency_key: `sealed_${room.id}_${room.current_lot_key}_${me.id}`,
             status: "active",
@@ -1147,13 +1210,15 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
         const playerKey = room.current_lot_key;
         let winner = null;
         let price = 0;
+        let sealedBids = [];
+        let sealedReveal = null;
 
         if (room.auction_type === "sealed") {
             const bidPage = await db.entities.AuctionBid.filter(
                 { room_id: room.id, player_key: playerKey, sealed: true },
                 { sort: "created_date", limit: 30 },
             );
-            const sealedBids = (bidPage.items || bidPage).slice();
+            sealedBids = (bidPage.items || bidPage).slice();
             sealedBids.sort((a, b) => (b.bid_amount - a.bid_amount) || (new Date(a.created_date) - new Date(b.created_date)));
             const participantsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
             const byId = new Map((participantsPage.items || participantsPage).map((p) => [p.id, p]));
@@ -1166,16 +1231,26 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
                 price = bid.bid_amount;
                 break;
             }
-            const reveal = sealedBids.map((b) => ({ id: b.id, amount: b.bid_amount, team: b.team_name, won: winner ? b.bidder_id === winner.id : false }));
-            await db.entities.AuctionRoom.update(room.id, { recent_bids: reveal });
-            for (const b of sealedBids) {
-                await db.entities.AuctionBid.update(b.id, { status: winner && b.bidder_id === winner.id ? "winning" : "lost" });
-            }
+            sealedReveal = sealedBids.map((b) => ({ id: b.id, amount: b.bid_amount, team: b.team_name, won: winner ? b.bidder_id === winner.id : false }));
         } else if (room.current_high_bidder_id && (room.current_high_bid || 0) > 0) {
             const p = await db.entities.AuctionParticipant.get(room.current_high_bidder_id);
             if (p?.room_id === room.id && (p.players_count || 0) < room.squad_size && (p.purse_remaining || 0) >= room.current_high_bid) {
                 winner = p;
                 price = room.current_high_bid;
+            }
+        }
+
+        // A force-end may have superseded this in-flight settlement while bids were
+        // being evaluated. Re-check the status and settlement token before writing
+        // any purse, squad, player-pool or sealed-bid changes.
+        const beforeCommit = await db.entities.AuctionRoom.get(room.id);
+        if (!beforeCommit || beforeCommit.status !== "AUCTION_LIVE" || beforeCommit.settle_token !== token) {
+            return { ok: false, reason: "auction_ended", error: "Auction ended before this lot could be settled." };
+        }
+        if (sealedReveal) {
+            await db.entities.AuctionRoom.update(room.id, { recent_bids: sealedReveal });
+            for (const sealedBid of sealedBids) {
+                await db.entities.AuctionBid.update(sealedBid.id, { status: winner && sealedBid.bidder_id === winner.id ? "winning" : "lost" });
             }
         }
 
@@ -1204,6 +1279,7 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
                 team_name: winner.team_name,
                 player_key: playerKey,
                 player_name: room.current_lot_name,
+                auction_round: Math.max(1, Number(room.auction_round || 1)),
                 playing_role: poolRow?.playing_role || "",
                 nationality: poolRow?.nationality || "",
                 purchase_price: price,
@@ -1216,6 +1292,7 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
                 room_id: room.id,
                 player_key: playerKey,
                 player_name: room.current_lot_name,
+                auction_round: Math.max(1, Number(room.auction_round || 1)),
                 base_price: room.current_lot_base,
                 sold_price: price,
                 winning_participant_id: winner.id,
@@ -1226,6 +1303,7 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
                 room_id: room.id,
                 participant_id: winner.id,
                 player_key: playerKey,
+                auction_round: Math.max(1, Number(room.auction_round || 1)),
                 transaction_type: "purchase",
                 amount: price,
                 purse_before: winner.purse_remaining,
@@ -1240,6 +1318,10 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
                 last_sold_key: playerKey, last_sold_name: room.current_lot_name,
                 last_sold_price: price, last_sold_to: winner.team_name,
                 sold_count: (room.sold_count || 0) + 1,
+                ...(room.auction_round > 1 ? {
+                    second_round_sold_count: Number(room.second_round_sold_count || 0) + (Number(room.auction_round) === 2 ? 1 : 0),
+                    round_sold_counts: { ...(room.round_sold_counts || {}), [String(room.auction_round)]: Number(room.round_sold_counts?.[String(room.auction_round)] || 0) + 1 },
+                } : { round_sold_counts: { ...(room.round_sold_counts || {}), "1": Number(room.round_sold_counts?.["1"] || 0) + 1 } }),
             });
             await logEvent(db, room.id, "player_sold", `${room.current_lot_name} sold to ${winner.team_name} for ${price}`, winner.team_name);
         } else {
@@ -1251,7 +1333,13 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
             await logEvent(db, room.id, "player_unsold", `${room.current_lot_name} went unsold`, "Auctioneer");
         }
 
-        await db.entities.AuctionRoom.update(room.id, { ...patch, lot_seq: (locked.lot_seq || 0) + 1 });
+        const settledWrite = await db.entities.AuctionRoom.compareAndSwap(
+            room.id, "lot_seq", Number(locked.lot_seq || 0),
+            { ...patch, lot_seq: Number(locked.lot_seq || 0) + 1 },
+        );
+        if (!settledWrite) {
+            return { ok: false, reason: "auction_ended", error: "Auction state changed before settlement completed." };
+        }
         const settled = await db.entities.AuctionRoom.get(room.id);
         if (shouldBroadcast) {
             await publishRoomUpdate(room.room_code, { type: 'lot_settled', refresh: true, room: publicRoomState(settled), serverNow: Date.now() }).catch(() => {});
@@ -1264,13 +1352,14 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
             const stillBuying = teams.some((t) =>
                 !t.is_spectator
                 && t.participant_role !== "spectator"
-                && (t.players_count || 0) < room.squad_size,
+                && Number(t.players_count || 0) < Number(settled.min_squad_size || settled.squad_size || 0)
+                && Number(t.players_count || 0) < Number(settled.max_squad_size || settled.squad_size || 0),
             );
             if (stillBuying) {
                 const next = await nextAvailableLot(db, settled, playerKey);
                 if (next) {
                     await openLot(db, settled, next, shouldBroadcast);
-                } else if (!settled.unsold_round_started && Number(settled.unsold_count || 0) > 0) {
+                } else if (Number(settled.unsold_count || 0) > 0) {
                     await reactivateUnsoldPlayers(db, settled, actorName, shouldBroadcast);
                 }
             }
@@ -1328,25 +1417,29 @@ export const requestBidderHold = createServerFn({ method: "POST" })
 
 export const startUnsoldRound = createServerFn({ method: "POST" })
     .middleware([requireUser])
-    .validator(codeArg)
+    .validator(z.object({ roomCode: z.string().min(4).max(12), selectedPlayerIds: z.array(z.string()).max(5000).optional().default([]) }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
-        if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can start the unsold round." };
-        if (room.status !== "AUCTION_LIVE") return { ok: false, error: "Resume the auction before starting the unsold round." };
-        if (["live", "sealed", "settling"].includes(room.current_lot_status)) return { ok: false, error: "Close the current player before starting the unsold round." };
+        if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host, Auction Creator or Super Admin can start the unsold round." };
+        if (!["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_COMPLETED"].includes(room.status)) return { ok: false, error: "The auction must be live, paused or completed before starting another unsold round." };
+        if (["live", "sealed", "settling"].includes(room.current_lot_status)) return { ok: false, error: "Close or settle the current player before starting the unsold round." };
         const participantPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
-        const stillBuying = (participantPage.items || participantPage).some((participant) =>
-            !participant.is_spectator && participant.participant_role !== "spectator"
-            && Number(participant.players_count || 0) < Number(room.squad_size || 0),
-        );
-        if (!stillBuying) return { ok: false, error: "All bidder squads are full; there is no need for another bidding round." };
-        const result = await reactivateUnsoldPlayers(db, room, context.user.full_name || "Host");
+        const minimumSquad = Number(room.min_squad_size || room.squad_size || 0);
+        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 10000 });
+        const squadRows = squadPage.items || squadPage;
+        const squadSummary = summarizeSquadCompletion(participantPage.items || participantPage, squadRows, minimumSquad, room.max_squad_size || room.squad_size || 0);
+        // Incomplete teams get priority, but already-complete teams may still bid
+        // for optional slots when they have both capacity and sufficient purse.
+        const stillBuying = squadSummary.teams.some((team) => team.slots > 0 && team.purse >= Number(room.min_player_price || 0));
+        if (!stillBuying) return { ok: false, error: "All bidder squads are full or cannot afford the configured minimum player price." };
+        const result = await reactivateUnsoldPlayers(db, room, context.user.full_name || "Host", true, data.selectedPlayerIds);
         if (!result.ok) {
-            if (result.reason === "already_started") return { ok: false, error: "The unsold round has already been used." };
+            if (result.reason === "already_started") return { ok: false, error: "The auction state changed. Refresh before starting another unsold round." };
             if (result.reason === "available_remaining") return { ok: false, error: "Auction all remaining available players before starting the unsold round." };
-            return { ok: false, error: "There are no unsold players to auction." };
+            if (result.reason === "invalid_selection") return { ok: false, error: "One or more selected players are no longer eligible for re-auction. Refresh the list and select again." };
+            return { ok: false, error: "There are no eligible unsold players to auction." };
         }
         return result;
     });
@@ -1448,6 +1541,7 @@ export const overrideBasePrice = createServerFn({ method: "POST" })
         if (!row) return { ok: false, error: "Player not in pool." };
         await db.entities.AuctionPlayerPool.update(row.id, { base_price: data.basePrice, is_override: true, price_tier: priceTier(row.performance_score) });
         await logEvent(db, room.id, "base_price_override", `${row.full_name} base price set to ${data.basePrice}`, context.user.full_name || "Host");
+        await publishRoomUpdate(room.room_code, { type: "room_settings_updated", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -1456,82 +1550,232 @@ export const finalizeAuction = createServerFn({ method: "POST" })
     .validator(codeArg)
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
-        const room = await loadRoom(db, data.roomCode);
+        let room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
-        if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can end the auction." };
-        if (!["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status)) {
-            return { ok: false, error: "The auction is not running." };
+
+        // Re-read the reserved administrator identity from D1. Never authorize a
+        // force-end using a client-supplied role or an unverified profile field.
+        const isSuperAdmin = await isGlobalSuperAdminAccount(context.user.id);
+        const isCreator = String(room.created_by || "") === String(context.user.id);
+        if (!isSuperAdmin && !isCreator) {
+            return { ok: false, error: "Only the original Auction Creator or Global Super Admin can end this auction." };
         }
 
-        const teamPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
-        const bidderTeams = (teamPage.items || teamPage).filter((p) => !p.is_spectator && p.participant_role !== "spectator");
-        const minimumRequired = Number(room.min_squad_size || room.squad_size || 0);
-        const incompleteTeams = bidderTeams.filter((p) => Number(p.players_count || 0) < minimumRequired);
-        if (incompleteTeams.length) {
-            return { ok: false, error: `Cannot end the auction yet. Every team must have at least ${minimumRequired} players. Still incomplete: ${incompleteTeams.map((p) => `${p.team_name} (${p.players_count || 0}/${minimumRequired})`).join(", ")}.` };
+        const completedStatuses = ["AUCTION_COMPLETED", "COMPLETED", "MATCH_SIMULATION"];
+        if (completedStatuses.includes(String(room.status || "").toUpperCase())) {
+            return { ok: true, alreadyEnded: true, status: "AUCTION_COMPLETED" };
         }
-        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 5000 });
-        const allPoolPlayers = poolPage.items || poolPage;
-        const unsoldPlayers = allPoolPlayers.filter((player) => player.status !== "sold");
-        const unsoldUpdates = unsoldPlayers
-            .filter((player) => player.status !== "unsold")
-            .map((player) => ({ id: player.id, status: "unsold" }));
-        for (let i = 0; i < unsoldUpdates.length; i += 100) {
-            await db.entities.AuctionPlayerPool.bulkUpdate(unsoldUpdates.slice(i, i + 100));
+        const forceEndEligibleStatuses = ["WAITING", "READY", "SCHEDULED", "UPCOMING", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"];
+        const currentStatus = String(room.status || "").toUpperCase();
+        if (isSuperAdmin ? !forceEndEligibleStatuses.includes(currentStatus) : !["AUCTION_LIVE", "AUCTION_PAUSED"].includes(currentStatus)) {
+            return { ok: false, error: isSuperAdmin
+                ? "This auction is not in a force-endable state."
+                : "Only live or paused auctions can be ended. Start the auction before attempting completion." };
         }
-        const unsoldCount = unsoldPlayers.length;
-        const unsoldTotalCount = unsoldCount;
 
-        await db.entities.AuctionRoom.update(room.id, {
-            status: "AUCTION_COMPLETED",
-            current_lot_status: "idle",
-            current_lot_key: "",
-            current_lot_name: "",
-            current_lot_base: 0,
-            current_high_bid: 0,
-            current_high_bidder_id: "",
-            current_high_bidder_name: "",
-            lot_ends_at: 0,
-            paused_remaining: 0,
-            hold_ends_at: 0,
-            unsold_count: unsoldCount,
-            unsold_total_count: unsoldTotalCount,
-            ended_at: Date.now(),
-            ended_by: context.user.full_name || context.user.email || "Host",
-            auction_version: Number(room.auction_version || 0) + 1,
-        });
-        const page = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
-        const teams = (page.items || page).filter((participant) =>
-            !participant.is_spectator && participant.participant_role !== "spectator",
+        // Normal creator completion keeps all existing business validations. Only
+        // the database-verified Super Admin enters the force-end branch below.
+        let poolPage;
+        if (!isSuperAdmin) {
+            const [participantPage, squadPage, loadedPoolPage] = await Promise.all([
+                db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 10000 }),
+                db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 10000 }),
+                db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 10000 }),
+            ]);
+            poolPage = loadedPoolPage;
+            const participants = participantPage.items || participantPage;
+            const squads = squadPage.items || squadPage;
+            const pool = poolPage.items || poolPage;
+            const teams = participants.filter((p) => !p.is_spectator && p.participant_role !== "spectator");
+            if (!teams.length) return { ok: false, code: "SQUADS_INCOMPLETE", error: "Cannot complete the auction normally because no bidder teams are registered." };
+            const minimumSquad = Math.max(0, Number(room.min_squad_size || room.squad_size || 0));
+            const summary = summarizeSquadCompletion(teams, squads, minimumSquad, room.max_squad_size || room.squad_size || minimumSquad);
+            const available = pool.filter((p) => p.status === "available");
+            const activeLot = ["live", "sealed", "settling"].includes(String(room.current_lot_status || "").toLowerCase());
+            const unsold = pool.filter((p) => p.status === "unsold" && Number(p.auction_round || 1) === Math.max(1, Number(room.auction_round || 1)));
+
+            if (activeLot || available.length) {
+                return { ok: false, code: "PLAYERS_REMAIN", error: "Continue the auction and process all remaining available players before ending it.", availableCount: available.length, activeLot };
+            }
+            if (summary.incomplete.length && unsold.length) {
+                return {
+                    ok: false,
+                    code: "UNSOLD_ROUND_AVAILABLE",
+                    error: "Some teams are below the minimum squad size. An unsold-player round is available before completion.",
+                    incompleteTeams: summary.incomplete,
+                    unsoldCount: unsold.length,
+                };
+            }
+            if (summary.incomplete.length) {
+                const details = summary.incomplete.map((team) => `${team.team} (${team.count}/${team.required})`).join(", ");
+                return { ok: false, code: "SQUADS_INCOMPLETE", error: `Cannot end the auction yet. Every team must have at least ${minimumSquad} players. Still incomplete: ${details}.`, incompleteTeams: summary.incomplete };
+            }
+        }
+
+        // The Super Admin path skips normal completion validation, but still needs
+        // the pool snapshot below to preserve unsold-player eligibility and results.
+        if (!poolPage) {
+            poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 10000 });
+        }
+
+        const actorName = context.user.full_name || context.user.email || (isSuperAdmin ? "Super Admin" : "Auction Creator");
+        const activeLotAtEnd = { status: String(room.current_lot_status || "").toLowerCase(), key: room.current_lot_key || "" };
+        const endMode = isSuperAdmin ? "force_ended" : "normal";
+        const terminationMessage = isSuperAdmin
+            ? "Auction force-ended by the Global Super Admin. Existing sold-player assignments, bids and purse transactions were preserved."
+            : "Auction completed after normal squad and player-pool validation.";
+
+        // The CAS is the authoritative lifecycle gate. Bid/settlement paths check
+        // the room status before committing, so once this transition wins no later
+        // bid can be accepted. Retrying is safe and does not create duplicate results.
+        let ended = null;
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+            const current = await db.entities.AuctionRoom.get(room.id);
+            if (!current) return { ok: false, error: "Auction room no longer exists." };
+            if (completedStatuses.includes(String(current.status || "").toUpperCase())) {
+                room = current;
+                ended = current;
+                break;
+            }
+            ended = await casRoom(db, current, {
+                status: "AUCTION_COMPLETED",
+                current_lot_status: "ended",
+                lot_ends_at: 0,
+                paused_remaining: 0,
+                hold_ends_at: 0,
+                active_hold_by: "",
+                timer_state: "stopped",
+                ended_at: Date.now(),
+                ended_by: actorName,
+                end_reason: isSuperAdmin ? "SUPER_ADMIN_FORCE_END" : "Normal auction completion",
+                end_mode: endMode,
+                was_force_ended: isSuperAdmin,
+                force_end_reason: isSuperAdmin ? "SUPER_ADMIN_FORCE_END" : "",
+                completed_round_history: [
+                    ...(Array.isArray(current.completed_round_history) ? current.completed_round_history : []),
+                    { round: Math.max(1, Number(current.auction_round || 1)), ended_at: Date.now(), ended_by: actorName, end_mode: endMode, was_force_ended: isSuperAdmin },
+                ],
+            });
+            if (ended) { room = ended; break; }
+        }
+        if (!ended) return { ok: false, error: "Auction state is changing rapidly. Please retry End Auction." };
+
+        // A lot that was still on the board when the administrator stopped the
+        // auction has no winning sale. Preserve its bids, but close the lot as
+        // unsold so it remains eligible for a later round rather than stranded
+        // as an `available` player after the room has completed.
+        if (["live", "sealed"].includes(activeLotAtEnd.status) && activeLotAtEnd.key) {
+            const activePoolPage = await db.entities.AuctionPlayerPool.filter(
+                { room_id: room.id, player_key: activeLotAtEnd.key }, { limit: 1 },
+            );
+            const activePoolRow = (activePoolPage.items || activePoolPage)[0];
+            if (activePoolRow && activePoolRow.status !== "sold" && !activePoolRow.sold_to && !activePoolRow.winning_participant_id) {
+                await db.entities.AuctionPlayerPool.update(activePoolRow.id, {
+                    status: "unsold",
+                    reauction_available: true,
+                    reauction_available_at: Date.now(),
+                    last_completed_round: Math.max(1, Number(room.auction_round || 1)),
+                });
+            }
+        }
+
+        // The unsold collection is the original pool with status=unsold; no player
+        // master records are copied. Tag eligible rows for the re-auction dashboard.
+        const unsoldRows = (poolPage.items || poolPage).filter((player) =>
+            !player.sold_to && !player.winning_participant_id && player.status === "unsold",
         );
-        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 300 });
-        const bidsPage = await db.entities.AuctionBid.filter({ room_id: room.id }, { limit: 500 });
+        const restoredAt = Date.now();
+        for (let i = 0; i < unsoldRows.length; i += 100) {
+            await db.entities.AuctionPlayerPool.bulkUpdate(unsoldRows.slice(i, i + 100).map((player) => ({
+                id: player.id,
+                reauction_available: true,
+                reauction_available_at: player.reauction_available_at || restoredAt,
+                last_completed_round: Number(player.auction_round || 1),
+            })));
+        }
+
+        const [participantPage, squadPage, bidsPage, refreshedPoolPage, purseTransactionPage] = await Promise.all([
+            db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 10000 }),
+            db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 10000 }),
+            db.entities.AuctionBid.filter({ room_id: room.id }, { sort: "created_date", limit: 10000 }),
+            db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 10000 }),
+            db.entities.AuctionPurseTransaction.filter({ room_id: room.id }, { limit: 10000 }),
+        ]);
+        const participants = participantPage.items || participantPage;
+        const teams = participants.filter((p) => !p.is_spectator && p.participant_role !== "spectator");
+        const squads = squadPage.items || squadPage;
+        const bids = bidsPage.items || bidsPage;
+        const pool = refreshedPoolPage.items || refreshedPoolPage;
+        const purseTransactions = purseTransactionPage.items || purseTransactionPage;
+        const currentRound = Math.max(1, Number(room.auction_round || 1));
+        const roundSold = pool.filter((player) => player.status === "sold" && Number(player.auction_round || 1) === currentRound).length;
+        const roundUnsold = pool.filter((player) => player.status === "unsold" && Number(player.auction_round || 1) === currentRound).length;
+        const roundSpent = purseTransactions.filter((transaction) => Number(transaction.auction_round || 1) === currentRound).reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0);
+        const roundBids = bids.filter((bid) => Number(bid.auction_round || 1) === currentRound);
         const totalSpent = teams.reduce((sum, team) => sum + Number(team.purse_spent || 0), 0);
         const totalRemaining = teams.reduce((sum, team) => sum + Number(team.purse_remaining || 0), 0);
-        await db.entities.AuctionResult.create({
-            room_id: room.id,
-            room_code: room.room_code,
-            auction_name: room.name,
-            completed_at: new Date().toISOString(),
-            ended_by: context.user.full_name || context.user.email || "Host",
-            participant_count: teams.length,
-            spectator_count: (page.items || page).filter((participant) => participant.is_spectator || participant.participant_role === "spectator").length,
-            total_sold: room.sold_count || 0,
-            total_unsold: unsoldTotalCount,
-            total_spent: totalSpent,
-            total_remaining_purse: totalRemaining,
-            participants: teams.map((team) => ({
-                participant_id: team.id,
-                participant_name: team.display_name || team.team_name,
-                starting_purse: team.purse_total,
-                spent: team.purse_spent,
-                remaining: team.purse_remaining,
-                squad: (squadPage.items || squadPage).filter((player) => player.participant_id === team.id),
-            })),
-            bids: bidsPage.items || bidsPage,
-        });
-        await logEvent(db, room.id, "auction_completed", "Auction ended by Host; all remaining players marked unsold", context.user.full_name || "Host");
-        return { ok: true };
+        const resultId = Math.max(1, Number(room.auction_round || 1)) === 1
+            ? `auction-result-${room.id}`
+            : `auction-result-${room.id}-round-${Math.max(1, Number(room.auction_round || 1))}`;
+        const existingResult = await db.entities.AuctionResult.get(resultId);
+        if (!existingResult) {
+            try {
+                await db.entities.AuctionResult.create({
+                    id: resultId,
+                    auction_round: currentRound,
+                    round_sold: roundSold,
+                    round_unsold: roundUnsold,
+                    round_spent: roundSpent,
+                    round_bids: roundBids,
+                    room_id: room.id,
+                    room_code: room.room_code,
+                    auction_name: room.name,
+                    completed_at: room.ended_at ? new Date(Number(room.ended_at)).toISOString() : new Date().toISOString(),
+                    ended_by: room.ended_by || actorName,
+                    end_mode: endMode,
+                    was_force_ended: isSuperAdmin,
+                    participant_count: teams.length,
+                    spectator_count: participants.filter((p) => p.is_spectator || p.participant_role === "spectator").length,
+                    total_sold: Number(room.sold_count || 0),
+                    total_unsold: pool.filter((p) => p.status === "unsold").length,
+                    total_spent: totalSpent,
+                    total_remaining_purse: totalRemaining,
+                    participants: teams.map((team) => ({
+                        participant_id: team.id,
+                        participant_name: team.display_name || team.team_name,
+                        starting_purse: team.purse_total,
+                        spent: team.purse_spent,
+                        remaining: team.purse_remaining,
+                        squad: squads.filter((player) => player.participant_id === team.id),
+                    })),
+                    bids,
+                });
+            } catch (error) {
+                const raced = await db.entities.AuctionResult.get(resultId);
+                if (!raced) throw error;
+            }
+        }
+
+        const roundNumber = Math.max(1, Number(room.auction_round || 1));
+        const eventType = isSuperAdmin ? "auction_force_ended" : "auction_completed";
+        const auditEventType = roundNumber === 1 ? eventType : `${eventType}_round_${roundNumber}`;
+        const eventPage = await db.entities.AuctionEvent.filter({ room_id: room.id, event_type: auditEventType }, { limit: 1 });
+        if (!(eventPage.items || eventPage).length) await logEvent(db, room.id, auditEventType, `${terminationMessage} (round ${roundNumber})`, actorName);
+        const finalRoom = await db.entities.AuctionRoom.get(room.id);
+        await publishRoomUpdate(room.room_code, {
+            type: eventType,
+            refresh: true,
+            message: terminationMessage,
+            room: publicRoomState(finalRoom),
+            serverNow: Date.now(),
+        }).catch(() => {});
+        return {
+            ok: true,
+            alreadyEnded: false,
+            status: "AUCTION_COMPLETED",
+            wasForceEnded: isSuperAdmin,
+            unsoldCount: unsoldRows.length,
+        };
     });
 
 export const setLineup = createServerFn({ method: "POST" })
@@ -1693,6 +1937,7 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
             match_format: data.format,
         });
         await logEvent(db, room.id, "match_completed", `Match ${matchNumber}: ${result.resultText}`, "Simulation");
+        await publishRoomUpdate(room.room_code, { type: "match_completed", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true, matchId: match.id, matchNumber, resultText: result.resultText };
     });
 
@@ -1705,7 +1950,7 @@ export const getMatch = createServerFn({ method: "POST" })
         if (!match) return { ok: false, error: "Match not found." };
         const room = await db.entities.AuctionRoom.get(match.room_id).catch(() => null);
         const me = room ? await myParticipant(db, room, context.user.id) : null;
-        if (!room || (!me && room.host_user_id !== context.user.id && context.user.role !== "admin")) {
+        if (!room || (!me && room.host_user_id !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN")) {
             return { ok: false, error: "You are not in this room." };
         }
         const deliveriesPage = await db.entities.MatchDelivery.filter({ match_id: match.id }, { sort: "sequence", limit: 700 });
@@ -1729,14 +1974,16 @@ export const getRoomResults = createServerFn({ method: "POST" })
         if (!room) return { ok: false, error: "Room not found." };
         if (room.status === "DELETED" || room.deletion_status === "deleted") return { ok: false, error: "This auction has been deleted." };
         const me = await myParticipant(db, room, context.user.id);
-        if (!me && room.host_user_id !== context.user.id && room.created_by !== context.user.id && context.user.role !== "admin") {
+        if (!me && room.host_user_id !== context.user.id && room.created_by !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN") {
             return { ok: false, error: "You are not in this room." };
         }
-        const teamsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { sort: "joined_at", limit: 20 });
-        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 2000 });
-        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 5000 });
+        const globalAdmin = context.user.role === "GLOBAL_SUPER_ADMIN";
+        const teamsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { sort: "joined_at", limit: globalAdmin ? 10000 : 20 });
+        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: globalAdmin ? 10000 : 2000 });
+        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: globalAdmin ? 10000 : 5000 });
         const bidPage = await db.entities.AuctionBid.filter({ room_id: room.id }, { sort: "-created_date", limit: 10000 });
-        const resultPage = await db.entities.AuctionResult.filter({ room_id: room.id }, { limit: 1 });
+        const resultPage = await db.entities.AuctionResult.filter({ room_id: room.id }, { sort: "-created_date", limit: 100 });
+        const auctionResults = resultPage.items || resultPage;
         return {
             ok: true,
             room,
@@ -1746,7 +1993,8 @@ export const getRoomResults = createServerFn({ method: "POST" })
             squads: squadPage.items || squadPage,
             pool: poolPage.items || poolPage,
             bids: bidPage.items || bidPage,
-            auctionResult: (resultPage.items || resultPage)[0] || null,
+            auctionResult: auctionResults[0] || null,
+            auctionResults,
         };
     });
 
@@ -1764,7 +2012,7 @@ export const getRoomPool = createServerFn({ method: "POST" })
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
         const me = await myParticipant(db, room, context.user.id);
-        if (!me && room.host_user_id !== context.user.id && context.user.role !== "admin") {
+        if (!me && room.host_user_id !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN") {
             return { ok: false, error: "You are not in this room." };
         }
         const query = { room_id: room.id };
@@ -1787,6 +2035,7 @@ export const cancelRoom = createServerFn({ method: "POST" })
         }
         await db.entities.AuctionRoom.update(room.id, { status: "CANCELLED", current_lot_status: "idle", lot_ends_at: 0 });
         await logEvent(db, room.id, "room_cancelled", "Room cancelled", context.user.full_name || "Admin");
+        await publishRoomUpdate(room.room_code, { type: "room_cancelled", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -1797,12 +2046,24 @@ export const deleteAuction = createServerFn({ method: "POST" })
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Auction not found.", status: 404 };
-        // Only the immutable original creator may delete their own completed auction.
-        if (!room.created_by || String(room.created_by) !== String(context.user.id)) {
-            throw Object.assign(new Error("Only the original auction host can delete this auction."), { status: 403, code: "FORBIDDEN" });
-        }
-        if (!canDeleteCompletedAuction(room, context.user)) {
-            return { ok: false, error: "Only completed auctions can be deleted. Live, paused, and waiting auctions are protected.", status: 409 };
+        // Authenticate first (requireUser), then resolve the reserved administrator identity
+        // directly from D1. A frontend role, session payload field, or user-supplied email is
+        // never sufficient to grant cross-owner deletion. Super Admin is authorized before
+        // any creator/host ownership check; ordinary creators retain completed-only deletion.
+        const isSuperAdmin = await isGlobalSuperAdminAccount(context.user.id);
+        // The D1 lookup is authoritative. Never rely on the role sent by the browser
+        // or embedded in a potentially stale session/profile object.
+        const deletionActor = {
+            ...context.user,
+            role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : "user",
+        };
+        if (!canDeleteAuction(room, deletionActor)) {
+            throw Object.assign(
+                new Error(isSuperAdmin
+                    ? "Global Super Admin deletion authorization failed."
+                    : "Only the original creator may delete their own completed auction."),
+                { status: 403, code: "FORBIDDEN" },
+            );
         }
         const audit = {
             auction_id: room.id, auction_name: room.name, room_code: room.room_code,
@@ -1811,11 +2072,35 @@ export const deleteAuction = createServerFn({ method: "POST" })
             original_creator_display_name: room.created_by_display_name || room.host_name || "",
             deleted_by: context.user.id, deleted_by_username: context.user.email,
             deleted_by_display_name: context.user.full_name || context.user.email,
-            deleting_user_role: context.user.role, deleted_at: new Date().toISOString(),
-            deletion_reason: data.reason, previous_status: room.status,
+            deleting_user_role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : context.user.role, deleted_at: new Date().toISOString(),
+            deletion_reason: data.reason, previous_status: room.pre_deletion_status || room.status,
+            previous_visibility: room.visibility || "public",
+            super_admin_deletion: isSuperAdmin,
         };
+        // Persist a closed state before broadcasting so every concurrent bid is rejected.
+        if (isSuperAdmin && room.deletion_status !== "pending") {
+            await db.entities.AuctionRoom.update(room.id, {
+                // CANCELLED is non-biddable but remains visible in the admin list if
+                // delivery fails, allowing the administrator to retry cleanup.
+                status: "CANCELLED", deletion_status: "pending", pre_deletion_status: room.status,
+                deleted_by_role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : context.user.role, deleted_at: audit.deleted_at, deleted_by: context.user.id,
+            });
+        }
+        // The existing per-room Durable Object stops its alarm, notifies and closes all sockets.
+        const isGlobalTermination = isSuperAdmin;
+        try {
+            await publishRoomUpdate(room.room_code, {
+                type: isGlobalTermination ? "auction-terminated" : "room-deleted",
+                deleted: true,
+                reason: isGlobalTermination ? "super_admin_deletion" : "creator_deletion",
+                message: isGlobalTermination
+                    ? "This auction has been deleted by the Super Admin."
+                    : "This auction has been deleted by its creator.",
+            });
+        } catch (error) {
+            throw Object.assign(new Error("Auction is closed to new bids, but participant notification failed. Retry deletion to complete cleanup."), { status: 503, cause: error });
+        }
         // Audit is retained separately; all auction-scoped operational records are deleted atomically.
-        const { permanentlyDeleteCompletedAuction } = await import("@/lib/db.server");
         await permanentlyDeleteCompletedAuction(room.id, audit);
         return { ok: true, auctionId: room.id, deletedAt: audit.deleted_at };
     });
@@ -1823,8 +2108,8 @@ export const deleteAuction = createServerFn({ method: "POST" })
 export const getOperationalMetrics = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (!["host", "admin"].includes(context.user.role)) {
-            throw Object.assign(new Error("Host access required"), { status: 403, code: "FORBIDDEN" });
+        if (!["admin", "GLOBAL_SUPER_ADMIN"].includes(context.user.role)) {
+            throw Object.assign(new Error("Administrator access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
         const started = Date.now();
@@ -1869,29 +2154,50 @@ export const getOperationalMetrics = createServerFn({ method: "POST" })
 export const listAllAuctionsForHost = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (!["host", "admin"].includes(context.user.role)) {
-            throw Object.assign(new Error("Host access required"), { status: 403, code: "FORBIDDEN" });
+        if (!(await isGlobalSuperAdminAccount(context.user.id))) {
+            throw Object.assign(new Error("Global Super Admin access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
         // Read the complete room collection, independent of visibility or status.
-        const page = await db.entities.AuctionRoom.list({ sort: "-created_date", limit: 10000 });
-        const rooms = (page.items || page)
-            .filter((room) => room.deletion_status !== "deleted" && room.status !== "DELETED")
-            .map((room) => ({
-                ...room,
-                visibility: room.visibility === "private" ? "private" : "public",
-                creator_id: room.created_by || room.host_user_id || "",
-                canDelete: true,
-            }));
+        const allRows = [];
+        for (let offset = 0; ; offset += 10000) {
+            const page = await db.entities.AuctionRoom.list({ sort: "-created_date", limit: 10000, offset });
+            const batch = page.items || page;
+            allRows.push(...batch);
+            if (batch.length < 10000) break;
+        }
+        const deletionAuditCount = await db.entities.AuctionDeletionAudit.count({});
+        const rooms = allRows.filter((room) => room.deletion_status !== "deleted" && room.status !== "DELETED");
+        const roomIds = rooms.map((room) => room.id);
+        const participants = [];
+        // Chunk room IDs to stay below SQLite/D1 bind-variable limits on large installations.
+        for (let i = 0; i < roomIds.length; i += 100) {
+            const participantPage = await db.entities.AuctionParticipant.filter({ room_id: { $in: roomIds.slice(i, i + 100) } }, { limit: 10000 });
+            participants.push(...(participantPage.items || participantPage));
+        }
+        const enriched = rooms.map((room) => ({
+            ...room,
+            visibility: room.visibility === "private" ? "private" : "public",
+            creator_id: room.created_by || room.host_user_id || "",
+            canDelete: true,
+            participant_count: participants.filter((participant) => participant.room_id === room.id && !participant.is_spectator && participant.participant_role !== "spectator").length,
+            spectator_count: participants.filter((participant) => participant.room_id === room.id && (participant.is_spectator || participant.participant_role === "spectator")).length,
+        }));
+        const status = (room) => String(room.status || "").toUpperCase();
         return {
             ok: true,
-            rooms,
+            rooms: enriched,
             counts: {
-                total: rooms.length,
-                public: rooms.filter((room) => room.visibility === "public").length,
-                private: rooms.filter((room) => room.visibility === "private").length,
-                active: rooms.filter((room) => ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status)).length,
-                completed: rooms.filter((room) => ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status)).length,
+                users: await countRegisteredUsers(),
+                total: enriched.length + deletionAuditCount,
+                public: enriched.filter((room) => room.visibility === "public").length,
+                private: enriched.filter((room) => room.visibility === "private").length,
+                live: enriched.filter((room) => status(room) === "AUCTION_LIVE").length,
+                active: enriched.filter((room) => ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(status(room))).length,
+                completed: enriched.filter((room) => ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(status(room))).length,
+                scheduled: enriched.filter((room) => ["SCHEDULED", "UPCOMING"].includes(status(room))).length,
+                cancelled: enriched.filter((room) => status(room) === "CANCELLED").length,
+                paused: enriched.filter((room) => status(room) === "AUCTION_PAUSED").length,
             },
         };
     });
@@ -1899,8 +2205,8 @@ export const listAllAuctionsForHost = createServerFn({ method: "POST" })
 export const getAuctionDeletionHistory = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (!["host", "admin"].includes(context.user.role)) {
-            throw Object.assign(new Error("Host access required"), { status: 403, code: "FORBIDDEN" });
+        if (!(await isGlobalSuperAdminAccount(context.user.id))) {
+            throw Object.assign(new Error("Global Super Admin access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
         const page = await db.entities.AuctionDeletionAudit.list({ sort: "-created_date", limit: 500 });
@@ -2012,6 +2318,7 @@ export const browseRooms = createServerFn({ method: "POST" })
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const user = context.user;
+        const isSuperAdmin = await isGlobalSuperAdminAccount(user.id);
         if (data.scope === "public") {
             const page = await db.entities.AuctionRoom.filter(
                 { visibility: "public", status: { $in: ["WAITING", "READY"] } },
@@ -2028,7 +2335,7 @@ export const browseRooms = createServerFn({ method: "POST" })
                     ...r,
                     joined: participants.filter((p) => p.room_id === r.id).length,
                     isMine: participants.some((p) => p.room_id === r.id && p.user_id === user.id),
-                        canDelete: ["host", "admin"].includes(user.role) || (r.created_by || r.host_user_id) === user.id,
+                        canDelete: isSuperAdmin || (r.created_by || r.host_user_id) === user.id,
                 })),
             };
         }
@@ -2057,7 +2364,7 @@ export const browseRooms = createServerFn({ method: "POST" })
                     sold_count: pool.filter((p) => p.status === "sold").length,
                     unsold_count: pool.filter((p) => p.status === "unsold").length,
                     total_expenditure: squads.filter((p) => p.room_id === r.id).reduce((sum, p) => sum + Number(p.purchase_price || 0), 0),
-                    canDelete: String(r.created_by || "") === String(user.id) && completed.includes(r.status),
+                    canDelete: isSuperAdmin || (String(r.created_by || "") === String(user.id) && completed.includes(r.status)),
                 };
             }).sort((a, b) => new Date(b.created_date) - new Date(a.created_date)),
         };

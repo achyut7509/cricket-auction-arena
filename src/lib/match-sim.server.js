@@ -38,7 +38,7 @@ function battingOrder(squad, pool) {
 function bowlingAttack(squad, pool) {
     const withPool = squad.map((s) => ({ ...s, pool: pool[s.player_key] || {} }));
     const ranked = withPool
-        .filter((s) => Number(s.pool.bowling_score) > 0 || Number(s.pool.wickets) > 0 || Number(s.pool.economy_rate) > 0 || Number(s.pool.bowling_average) > 0)
+        .filter((s) => (s.pool.balls_bowled || 0) > 0 || s.playing_role === "Bowler" || s.playing_role === "All-rounder")
         .sort((a, b) => (b.pool.bowling_score ?? 0) - (a.pool.bowling_score ?? 0));
     const attack = ranked.slice(0, 6);
     if (attack.length >= 5) return attack;
@@ -64,6 +64,7 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
         batters: battingOrder(squad, pool).map((s) => ({
             key: s.player_key,
             name: s.player_name,
+            role: s.playing_role,
             is_keeper: !!s.is_keeper,
             runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: "",
         })),

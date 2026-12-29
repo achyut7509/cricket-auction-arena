@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
 import { getRoomState, settleLot } from "@/lib/server-fns";
 import { getNextMinimumBid, getRoomBidIncrement } from "@/lib/bid-rules";
 
@@ -98,6 +99,14 @@ export function useRoomState(code) {
                 let message;
                 try { message = JSON.parse(event.data); } catch { return; }
                 if (message.type === "pong") { clearTimeout(pongTimer); return; }
+                if (message.type === "auction_force_ended") {
+                    toast.info(message.message || "This auction has been terminated by the Auction Creator.");
+                }
+                if (message.type === "auction-terminated" || message.type === "room-deleted") {
+                    setError(message.message || "This auction has been deleted by the Super Admin.");
+                    try { socket.close(4001, "Auction no longer available"); } catch { /* already closed */ }
+                    return;
+                }
                 if (message.serverNow) {
                     offsetRef.current = Number(message.serverNow) - Date.now();
                     setServerOffset(offsetRef.current);

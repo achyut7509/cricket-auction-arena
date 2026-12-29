@@ -239,6 +239,10 @@ function ResultsPage() {
                 }
             />
 
+            {(data.auctionResults || []).length > 0 ? <SectionCard title="Auction round history" subtitle="Each completed round is stored separately, including its bids and financial summary" bodyClassName="p-0">
+                <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-[11.5px]"><thead className="bg-secondary/40 text-[10px] uppercase tracking-wider text-muted-foreground"><tr><th className="p-3">Round</th><th className="p-3">Completed</th><th className="p-3">Completion mode</th><th className="p-3 text-right">Sold</th><th className="p-3 text-right">Unsold</th><th className="p-3 text-right">Round spend</th></tr></thead><tbody>{[...(data.auctionResults || [])].sort((a, b) => Number(a.auction_round || 1) - Number(b.auction_round || 1)).map((round) => <tr key={round.id} className="border-t border-border/50"><td className="p-3 font-semibold">{Number(round.auction_round || 1) === 1 ? "Main auction" : `Unsold round ${round.auction_round}`}</td><td className="p-3 text-muted-foreground">{round.completed_at ? new Date(round.completed_at).toLocaleString() : "—"}</td><td className="p-3">{round.was_force_ended ? "Super Admin force end" : "Normal completion"}</td><td className="p-3 text-right num">{round.round_sold ?? round.total_sold ?? 0}</td><td className="p-3 text-right num">{round.round_unsold ?? round.total_unsold ?? 0}</td><td className="p-3 text-right num">{Number(round.round_spent ?? round.total_spent ?? 0).toLocaleString("en-IN")}</td></tr>)}</tbody></table></div>
+            </SectionCard> : null}
+
             <SectionCard title="Team comparison" bodyClassName="p-0">
                 <div className="overflow-x-auto">
                     <table className="w-full min-w-[760px] text-[12.5px]">

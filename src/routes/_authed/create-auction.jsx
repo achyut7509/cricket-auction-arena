@@ -76,8 +76,16 @@ function CreateAuctionPage() {
 
     const submit = async () => {
         setError("");
+        if (!Number.isInteger(Number(form.minSquadSize)) || Number(form.minSquadSize) < 1 || Number(form.minSquadSize) > 15 || !Number.isInteger(Number(form.maxSquadSize)) || Number(form.maxSquadSize) < 1 || Number(form.maxSquadSize) > 15) {
+            setError("Minimum and maximum squad sizes must be whole numbers between 1 and 15.");
+            return;
+        }
         if (Number(form.minSquadSize) > Number(form.maxSquadSize)) {
             setError("Minimum squad size cannot exceed maximum squad size.");
+            return;
+        }
+        if (![form.bidTimerSeconds, form.resetTimerSeconds].every((v) => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 600) || !Number.isInteger(Number(form.countdownExtensionSeconds)) || Number(form.countdownExtensionSeconds) < 0 || Number(form.countdownExtensionSeconds) > 600) {
+            setError("Timer values must be whole seconds: initial and reset timers 1–600, final-window reset 0–600.");
             return;
         }
         if (!form.name.trim() || !form.teamName.trim()) {
@@ -214,13 +222,13 @@ function CreateAuctionPage() {
                     <SectionCard title="Purse and squad">
                         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                             <Field label="Purse per team"><Input type="number" value={form.purseLimit} onChange={(e) => set({ purseLimit: e.target.value })} /></Field>
-                            <Field label="Minimum required squad"><Input type="number" min={5} max={15} value={form.minSquadSize} onChange={(e) => set({ minSquadSize: e.target.value, squadSize: e.target.value })} /></Field>
-                            <Field label="Maximum squad size"><Input type="number" min={5} max={15} value={form.maxSquadSize} onChange={(e) => set({ maxSquadSize: e.target.value })} /></Field>
+                            <Field label="Minimum required squad"><Input type="number" min={1} max={15} value={form.minSquadSize} onChange={(e) => set({ minSquadSize: e.target.value, squadSize: e.target.value })} /></Field>
+                            <Field label="Maximum squad size"><Input type="number" min={1} max={15} value={form.maxSquadSize} onChange={(e) => set({ maxSquadSize: e.target.value })} /></Field>
                             <Field label="Max bidders"><Input type="number" min={2} max={10} value={form.maxBidders} onChange={(e) => set({ maxBidders: e.target.value })} /></Field>
                             <Field label="Reserve players"><Input type="number" value={form.reservePlayers} onChange={(e) => set({ reservePlayers: e.target.value })} /></Field>
                             <Field label="Minimum player price"><Input type="number" value={form.minPlayerPrice} onChange={(e) => set({ minPlayerPrice: e.target.value })} /></Field>
-                            <Field label={form.auctionType === "open" ? "Initial open-bid timer (60 seconds)" : "Sealed timer (seconds)"}><Input type="number" value={form.bidTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /></Field>
-                            <Field label="Reset after bid (legacy setting)"><Input type="number" value={form.resetTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /></Field>
+                            <Field label={form.auctionType === "open" ? "Initial open-bid timer (seconds)" : "Sealed timer (seconds)"><Input type="number" min={1} max={600} step={1} value={form.bidTimerSeconds} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /><p className="mt-1 text-[10.5px] text-muted-foreground">Host-controlled starting countdown for each newly nominated player (1–600 seconds).</p></Field>
+                            <Field label="Reset after each accepted bid (seconds)"><Input type="number" min={1} max={600} step={1} value={form.resetTimerSeconds} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /><p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, every accepted bid resets the clock to this host-defined duration, except when the final-window rule applies.</p></Field>
                             <Field label="Sealed window (seconds)"><Input type="number" value={form.sealedDurationSeconds} onChange={(e) => set({ sealedDurationSeconds: e.target.value })} /></Field>
                             <Field label="Bid increment method">
                                 <Select value={form.bidIncrementMode} onValueChange={(value) => set({ bidIncrementMode: value })}>
@@ -235,9 +243,9 @@ function CreateAuctionPage() {
                                 </>
                             ) : <Field label="Fixed bid increment"><Input type="number" min={1} value={form.fixedBidIncrement} onChange={(e) => set({ fixedBidIncrement: e.target.value })} /></Field>}
                             <Field label="Minimum custom bid increment"><Input type="number" min={1} value={form.minimumCustomBidIncrement} onChange={(e) => set({ minimumCustomBidIncrement: e.target.value })} /></Field>
-                            <Field label={form.auctionType === "open" ? "Final-window reset (15 seconds)" : "Final-window reset (seconds)"}>
-                                <Input type="number" min={0} max={120} value={form.countdownExtensionSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ countdownExtensionSeconds: e.target.value })} />
-                                <p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, a valid bid at 15 seconds or less resets the timer to exactly 15 seconds.</p>
+                            <Field label={"Final-window reset (seconds)"}>
+                                <Input type="number" min={0} max={600} step={1} value={form.countdownExtensionSeconds} onChange={(e) => set({ countdownExtensionSeconds: e.target.value })} />
+                                <p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, a valid bid received with this many seconds or less remaining resets the countdown to this duration. Set 0 to disable the final-window override.</p>
                             </Field>
                             <div className="sm:col-span-2 lg:col-span-3 rounded-lg border border-border/60 bg-secondary/20 p-3">
                                 <p className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-primary">Bidder hold settings</p>
