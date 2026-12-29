@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import {
@@ -24,6 +24,31 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 
+// Isolate optional room widgets so a rendering fault in analytics or a side panel
+// cannot take down the live auction route and hide the bidding controls.
+class RoomWidgetBoundary extends Component {
+    constructor(props) {
+        super(props);
+        this.state = { failed: false };
+    }
+    static getDerivedStateFromError() {
+        return { failed: true };
+    }
+    componentDidCatch(error) {
+        // Keep the error visible in the browser console for diagnosis without
+        // exposing minified stack traces to auction participants.
+        console.error(`Auction room widget failed: ${this.props.name || "widget"}`, error);
+    }
+    render() {
+        if (this.state.failed) {
+            return <div className="rounded-lg border border-border/60 bg-background/40 px-3 py-2 text-[11px] text-muted-foreground">
+                {this.props.fallback || "This panel is temporarily unavailable. The auction can continue."}
+            </div>;
+        }
+        return this.props.children;
+    }
+}
+
 function formatIndianCurrency(value) {
     const amount = Number.isSafeInteger(Number(value)) ? Number(value) : 0;
     return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(amount);
@@ -35,6 +60,10 @@ export const Route = createFileRoute("/_authed/room/$code")({
 });
 
 function RoomPage() {
+    return <RoomWidgetBoundary name="auction room" fallback="The auction room encountered a rendering error. Reload this page; your auction data remains saved on the server."><RoomPageContent /></RoomWidgetBoundary>;
+}
+
+function RoomPageContent() {
     const { code } = Route.useParams();
     const { pathname } = useLocation();
     const navigate = useNavigate();
@@ -195,7 +224,7 @@ function AuctionView({
                         </div>
                     </SectionCard>
                     <div className="overflow-hidden rounded-xl border border-border/70 bg-card/50">
-                        <QueuePanel queue={queue} isHost={isHost} busy={!!busy} onNominate={onNominate} currentKey={room.current_lot_key} />
+                        <RoomWidgetBoundary name="player queue"><QueuePanel queue={queue} isHost={isHost} busy={!!busy} onNominate={onNominate} currentKey={room.current_lot_key} /></RoomWidgetBoundary>
                     </div>
                 </div>
 
@@ -211,7 +240,7 @@ function AuctionView({
 
                     {openLot ? <BidSummaryCards room={{ ...room, next_min_bid: nextMinBid }} highestBidder={highestBidder} /> : null}
 
-                    <PlayerLotCard player={openLot || room.current_lot_status === "settled" ? lot : null}>
+                    <RoomWidgetBoundary name="player bidding panel" fallback="The player bidding panel could not render. Refresh the room to restore it."><PlayerLotCard player={openLot || room.current_lot_status === "settled" ? lot : null}>
                         {openLot ? (
                             <BidConsole
                                 room={room} me={me} maxBid={maxBid} nextMin={nextMinBid} remaining={remaining}
@@ -219,7 +248,7 @@ function AuctionView({
                                 busy={!!busy} isLive={isLive}
                             />
                         ) : null}
-                    </PlayerLotCard>
+                    </PlayerLotCard></RoomWidgetBoundary>
 
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                         <MiniStat label="Base" value={formatIndianCurrency(room.current_lot_base || lot?.base_price)} />
@@ -227,7 +256,7 @@ function AuctionView({
                         <MiniStat label="Bidder" value={room.current_high_bidder_name || "—"} />
                         <MiniStat label={room.auction_type === "sealed" ? "Sealed in" : "Bids"} value={room.auction_type === "sealed" ? room.sealed_bid_count || 0 : room.bid_count || 0} />
                     </div>
-                    <LiveAnalytics room={room} participants={participants} poolStats={poolStats} events={events || []} analyticsData={analyticsData} />
+                    <RoomWidgetBoundary name="live analytics"><LiveAnalytics room={room} participants={participants} poolStats={poolStats} events={events || []} analyticsData={analyticsData} /></RoomWidgetBoundary>
 
                     {me && me.participant_role !== "spectator" && !me.is_spectator ? (
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -302,10 +331,10 @@ function AuctionView({
 
                 <div className="order-3 space-y-3">
                     <SectionCard title="Teams" bodyClassName="p-2">
-                        <TeamBoard participants={participants} room={room} meId={me?.id} isHost={isHost} onHold={onHold} />
+                        <RoomWidgetBoundary name="team board"><TeamBoard participants={participants} room={room} meId={me?.id} isHost={isHost} onHold={onHold} /></RoomWidgetBoundary>
                     </SectionCard>
                     <SectionCard title={room.auction_type === "sealed" ? "Reveal" : "Bid feed"} bodyClassName="p-2">
-                        <BidFeed room={room} />
+                        <RoomWidgetBoundary name="bid feed"><BidFeed room={room} /></RoomWidgetBoundary>
                     </SectionCard>
                 </div>
             </div>
