@@ -1,9 +1,10 @@
+import { getLotEndAfterBid } from "@/lib/bid-rules";
 import { env } from 'cloudflare:workers';
 
 const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','TeamSquad','User'];
 const HOST_USERNAME = 'host@123';
 const HOST_EMAIL = 'host@local.invalid';
-const HOST_PASSWORD = 'host@123456';
+const HOST_PASSWORD = env.SUPER_ADMIN_PASSWORD || env.HOST_ADMIN_PASSWORD || ''; 
 const PASSWORD_HASH_ITERATIONS = 100000;
 const tableName = (name) => {
   if (!TABLES.includes(name)) throw new Error(`Unknown entity: ${name}`);
@@ -48,6 +49,9 @@ async function ensureDatabaseSchema(D) {
     await ensureColumn(D, 'users', 'salt', 'TEXT');
     await ensureColumn(D, 'users', 'created_at', 'INTEGER');
     await D.prepare(`UPDATE users SET username=lower(email) WHERE username IS NULL OR trim(username)=''`).run();
+    // The immutable bootstrap identity is the sole global super-admin principal.
+    // Existing installations are upgraded from the legacy 'host' role in place.
+    await D.prepare(`UPDATE users SET role='GLOBAL_SUPER_ADMIN' WHERE username=? AND email=?`).bind(HOST_USERNAME, HOST_EMAIL).run();
     await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique_idx ON users(username) WHERE username IS NOT NULL`).run();
     await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_idx ON users(email) WHERE email IS NOT NULL`).run();
 
@@ -162,14 +166,19 @@ export function entityStore(database = null) {
         const storedDeadline = Number(old.lot_ends_at || 0);
         const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
         const remainingAtAcceptance = previousDeadline - acceptanceNow;
-        const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance <= 15_000;
+        const finalWindowValue = Number(old.countdown_extension_seconds ?? 15);
+        const finalWindowSeconds = Number.isFinite(finalWindowValue) ? Math.min(600, Math.max(0, finalWindowValue)) : 15;
+        const resetValue = Number(old.reset_timer_seconds ?? 10);
+        const resetSeconds = Number.isFinite(resetValue) ? Math.min(600, Math.max(1, resetValue)) : 10;
+        const extendFinalWindow = remainingAtAcceptance > 0 && finalWindowSeconds > 0
+          && remainingAtAcceptance <= finalWindowSeconds * 1000;
         const merged = {
           ...old,
           ...patch,
-          // The D1 transaction owns the authoritative extension decision. A bid
-          // above 15s preserves the original deadline; a valid bid in the final
-          // 15 seconds moves the deadline to acceptance time + 15 seconds.
-          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
+          // Every accepted open bid resets the clock to the host's configured
+          // reset duration. A bid inside the final-window threshold instead
+          // receives the configured final-window duration (anti-sniping).
+          lot_ends_at: getLotEndAfterBid(previousDeadline, acceptanceNow, resetSeconds, finalWindowSeconds),
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
           lot_seq: Number(expectedLotSeq) + 1,
@@ -236,12 +245,23 @@ export function entityStore(database = null) {
   return { entities: api, asServiceRole: { entities: api } };
 }
 
+/** Authoritative Global Super Admin check. The caller ID comes from a valid server session;
+ * role, username and reserved account email are re-read from D1 and never trusted from UI state. */
+export async function isGlobalSuperAdminAccount(userId) {
+  if (!userId) return false;
+  await ensureDatabaseSchema(db());
+  const row = await db().prepare(
+    'SELECT id FROM users WHERE id=? AND username=? AND email=? AND role=? LIMIT 1'
+  ).bind(String(userId), HOST_USERNAME, HOST_EMAIL, 'GLOBAL_SUPER_ADMIN').first();
+  return Boolean(row);
+}
+
 export async function getCurrentUser(request) {
   await ensureDatabaseSchema(db());
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') || request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];
   if (!token) return null;
-  const row = await db().prepare('SELECT u.id,u.email,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha256(decodeURIComponent(token)),Date.now()).first();
-  return row ? {id:row.id,email:row.email,full_name:row.display_name,role:row.role} : null;
+  const row = await db().prepare('SELECT u.id,u.email,u.username,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha256(decodeURIComponent(token)),Date.now()).first();
+  return row ? {id:row.id,email:row.email,username:row.username,full_name:row.display_name,role:row.role === 'GLOBAL_SUPER_ADMIN' && row.username === HOST_USERNAME && row.email === HOST_EMAIL ? 'GLOBAL_SUPER_ADMIN' : row.role === 'GLOBAL_SUPER_ADMIN' ? 'user' : row.role} : null;
 }
 export async function sha256(value) { const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 export async function createSession(userId) { await ensureDatabaseSchema(db()); const token=crypto.randomUUID()+crypto.randomUUID(); await db().prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at) VALUES(?,?,?,?)').bind(crypto.randomUUID(),await sha256(token),userId,Date.now()+30*24*60*60*1000).run(); return token; }
@@ -287,19 +307,20 @@ export async function loginUser(identifier,password) {
   if(normalized===HOST_USERNAME) {
     const findHost=()=>db().prepare('SELECT * FROM users WHERE username=? OR email=? LIMIT 1').bind(HOST_USERNAME,HOST_EMAIL).first();
     u=await findHost();
-    if(!u && password===HOST_PASSWORD) {
+    if(!u && HOST_PASSWORD && password===HOST_PASSWORD) {
       const salt=crypto.randomUUID();
       const hash=await passwordHash(HOST_PASSWORD,salt);
       try {
-        await db().prepare('INSERT INTO users(id,username,email,display_name,role,password_hash,salt,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),HOST_USERNAME,HOST_EMAIL,'Host','host',hash,salt,Date.now()).run();
+        await db().prepare('INSERT INTO users(id,username,email,display_name,role,password_hash,salt,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),HOST_USERNAME,HOST_EMAIL,'Global Super Admin','GLOBAL_SUPER_ADMIN',hash,salt,Date.now()).run();
       } catch(error) {
         u=await findHost();
         if(!u) throw error;
       }
       if(!u) u=await findHost();
     }
-    if(u && u.role==='host' && u.username!==HOST_USERNAME) { await db().prepare('UPDATE users SET username=? WHERE id=?').bind(HOST_USERNAME,u.id).run(); u.username=HOST_USERNAME; }
-    if(!u || u.role!=='host' || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
+    if(u && u.username===HOST_USERNAME && u.email===HOST_EMAIL && u.role!=='GLOBAL_SUPER_ADMIN') { await db().prepare('UPDATE users SET role=? WHERE id=?').bind('GLOBAL_SUPER_ADMIN',u.id).run(); u.role='GLOBAL_SUPER_ADMIN'; }
+    if(!u || u.username!==HOST_USERNAME || u.email!==HOST_EMAIL || u.role!=='GLOBAL_SUPER_ADMIN' || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
+    if (!u && !HOST_PASSWORD) throw new Error('Global Super Admin bootstrap is not configured. Set SUPER_ADMIN_PASSWORD in the Worker environment.');
   } else {
     u=await db().prepare('SELECT * FROM users WHERE email=? OR username=? LIMIT 1').bind(normalized,normalized).first();
     if(!u || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
@@ -321,5 +342,47 @@ export async function publishRoomUpdate(roomCode, payload = {}) {
     body: JSON.stringify(payload),
   });
   if (!response.ok) throw new Error(`Room broadcast failed (${response.status})`);
+  // One authenticated dashboard socket receives invalidation-only events across rooms.
+  // No private room metadata or participant information is broadcast globally.
+  try {
+    const adminStub = env.ROOMS.get(env.ROOMS.idFromName('GLOBAL_ADMIN_DASHBOARD'));
+    await adminStub.fetch('https://room-realtime/broadcast', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'admin-auction-updated', roomCode: String(roomCode).toUpperCase(), eventType: payload.type || 'room-updated' }),
+    });
+  } catch { /* Dashboard uses a bounded fallback refresh while the hub reconnects. */ }
   return true;
 }
+
+// Permanently remove one auction (active or completed) and every auction-scoped entity in
+// a single D1 batch. Global PlayerMaster and PlayerTournamentStats are omitted.
+export async function permanentlyDeleteCompletedAuction(roomId, audit) {
+  const D = db();
+  const tables = [
+    'entity_auctionbid', 'entity_auctionevent', 'entity_auctionparticipant',
+    'entity_auctionplayerpool', 'entity_auctionplayersnapshot',
+    'entity_auctionpursetransaction', 'entity_auctionresult', 'entity_auctionsetting',
+    'entity_matchdelivery', 'entity_matchplayerperformance', 'entity_match',
+    'entity_pointstable', 'entity_teamsquad',
+  ];
+  const matchRows = await D.prepare("SELECT id FROM entity_match WHERE json_extract(data, '$.room_id') = ?").bind(String(roomId)).all();
+  const matchIds = (matchRows.results || []).map((row) => row.id);
+  const statements = tables.map((table) => D.prepare(
+    `DELETE FROM ${table} WHERE json_extract(data, '$.room_id') = ? OR json_extract(data, '$.auction_id') = ?`,
+  ).bind(String(roomId), String(roomId)));
+  if (matchIds.length) {
+    const marks = matchIds.map(() => '?').join(',');
+    statements.push(D.prepare(`DELETE FROM entity_matchdelivery WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+    statements.push(D.prepare(`DELETE FROM entity_matchplayerperformance WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+    statements.push(D.prepare(`DELETE FROM entity_pointstable WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+  }
+  const auditId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  statements.push(D.prepare('INSERT INTO entity_auctiondeletionaudit(id,data,created_date,updated_date) VALUES(?,?,?,?)').bind(auditId, JSON.stringify(audit || {}), now, now));
+  statements.push(D.prepare('DELETE FROM entity_auctionroom WHERE id = ?').bind(String(roomId)));
+  await D.batch(statements);
+  return { success: true };
+}
+
+export async function countRegisteredUsers() { await ensureDatabaseSchema(db()); const row = await db().prepare('SELECT COUNT(*) AS total FROM users').first(); return Number(row?.total || 0); }

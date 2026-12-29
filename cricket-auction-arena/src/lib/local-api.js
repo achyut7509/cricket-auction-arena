@@ -2,14 +2,13 @@ import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 import { getRequest } from '@tanstack/react-start/server';
 import { entityStore, getCurrentUser, loginUser, registerUser, revokeSession } from './db.server';
+import { canUseGenericEntityApi } from './entity-access';
 
 export const entityCall = createServerFn({method:'POST'}).validator(z.object({entity:z.string(),action:z.string(),args:z.array(z.any()).default([])})).handler(async ({data})=>{
   const user=await getCurrentUser(getRequest());
-  const store=entityStore().entities; const target=store[data.entity]; if(!target) throw new Error('Unknown data entity');
-  const write=['create','update','delete','deleteMany','bulkCreate','bulkUpdate'];
-  const publicRead=['PlayerMaster'];
-  if(write.includes(data.action) && user?.role!=='admin') throw Object.assign(new Error('Administrator access required'),{status:403});
-  if(!user && !publicRead.includes(data.entity)) throw Object.assign(new Error('Sign in required'),{status:401});
+  const store=entityStore().entities; const target=store[data.entity];
+  if(!target) throw new Error('Unknown data entity');
+  if(!canUseGenericEntityApi(user,data.entity,data.action)) throw Object.assign(new Error('This database operation is not available through the generic entity API.'),{status:user?403:401});
   if(typeof target[data.action]!=='function') throw new Error('Unsupported database operation');
   return await target[data.action](...data.args);
 });

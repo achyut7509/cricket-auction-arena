@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Check, Copy, Loader2, LogOut, Play, Share2, Users } from "lucide-react";
+import { Check, Copy, Loader2, LogOut, Play, Share2, Square, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/common/Badges";
 
-export function LobbyPanel({ room, participants, me, isHost, onStart, onLeave, busy }) {
+export function LobbyPanel({ room, participants, me, isHost, canForceEnd, onStart, onForceEnd, onLeave, busy }) {
     const [copied, setCopied] = useState("");
     const link = typeof window !== "undefined" ? `${window.location.origin}/room/${room.room_code}` : "";
     const bidderCount = Number(room.bidder_count ?? (participants || []).filter((p) => p.participant_role !== "spectator" && !p.is_spectator).length);
@@ -66,6 +66,13 @@ export function LobbyPanel({ room, participants, me, isHost, onStart, onLeave, b
                             <LogOut className="h-4 w-4" /> Leave room
                         </Button>
                     )}
+                    {canForceEnd ? (
+                        <Button variant="destructive" className="gap-1.5" disabled={busy} onClick={() => {
+                            if (confirm("End this auction before it starts? This will permanently close the auction while preserving its current player pool and records.")) onForceEnd?.();
+                        }}>
+                            <Square className="h-4 w-4" /> End auction
+                        </Button>
+                    ) : null}
                     {isHost && bidderCount < 2 ? (
                         <p className="self-center text-[11.5px] text-muted-foreground">At least two bidders are needed.</p>
                     ) : null}

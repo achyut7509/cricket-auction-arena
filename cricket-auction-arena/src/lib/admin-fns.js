@@ -3,14 +3,14 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 
 async function requireAdmin(context) {
-    if (context.user.role !== "admin") {
+    if (context.user.role !== "admin" && context.user.role !== "GLOBAL_SUPER_ADMIN") {
         throw Object.assign(new Error("Administrator access required"), { status: 403 });
     }
     return context.user;
 }
 
 async function requirePlayerManager(context) {
-    if (context.user.role !== "admin" && context.user.role !== "host") {
+    if (context.user.role !== "admin" && context.user.role !== "GLOBAL_SUPER_ADMIN") {
         throw Object.assign(new Error("Player management access required"), { status: 403 });
     }
     return context.user;
@@ -59,7 +59,7 @@ export const saveConfig = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .validator(z.object({
         purse_limit: z.number().min(100).max(100000),
-        squad_size: z.number().min(5).max(15),
+        squad_size: z.number().int().min(1).max(15),
         reserve_players: z.number().min(0).max(200),
         max_bidders: z.number().min(2).max(10),
         bid_timer_seconds: z.number().min(5).max(120),

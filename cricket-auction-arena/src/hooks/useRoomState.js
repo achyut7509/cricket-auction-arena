@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
 import { getRoomState, settleLot } from "@/lib/server-fns";
 import { getNextMinimumBid, getRoomBidIncrement } from "@/lib/bid-rules";
 
@@ -50,6 +51,7 @@ export function useRoomState(code) {
                         queue: res.queue ?? prev.queue,
                         mySquad: res.mySquad ?? prev.mySquad,
                         events: res.events ?? prev.events,
+                        analyticsData: res.analyticsData ?? prev.analyticsData,
                     }
                     : res;
             });
@@ -97,6 +99,14 @@ export function useRoomState(code) {
                 let message;
                 try { message = JSON.parse(event.data); } catch { return; }
                 if (message.type === "pong") { clearTimeout(pongTimer); return; }
+                if (message.type === "auction_force_ended") {
+                    toast.info(message.message || "This auction has been terminated by the Auction Creator.");
+                }
+                if (message.type === "auction-terminated" || message.type === "room-deleted") {
+                    setError(message.message || "This auction has been deleted by the Super Admin.");
+                    try { socket.close(4001, "Auction no longer available"); } catch { /* already closed */ }
+                    return;
+                }
                 if (message.serverNow) {
                     offsetRef.current = Number(message.serverNow) - Date.now();
                     setServerOffset(offsetRef.current);
@@ -160,11 +170,11 @@ export function useRoomState(code) {
 
     useEffect(() => {
         const room = state?.room;
-        if (!room || room.status !== "AUCTION_HELD" || !state?.isHost || !room.hold_ends_at) return undefined;
+        if (!room || room.status !== "AUCTION_HELD" || !room.hold_ends_at) return undefined;
         const delay = Math.max(0, Number(room.hold_ends_at) - (Date.now() + offsetRef.current));
         const timer = setTimeout(() => refresh(), delay + 100);
         return () => clearTimeout(timer);
-    }, [state?.room?.status, state?.room?.hold_ends_at, state?.isHost, refresh]);
+    }, [state?.room?.status, state?.room?.hold_ends_at, refresh]);
 
     useEffect(() => {
         const reconcile = () => {
