@@ -298,6 +298,29 @@ function AuctionView({
                         </div>
                     ) : null}
 
+                    {isHost && !openLot && !(queue || []).length && Number(poolStats?.available || 0) === 0 ? (
+                        <div className="rounded-xl border border-primary/30 bg-primary/5 p-3">
+                            <p className="text-xs font-semibold tracking-wide text-primary">
+                                {Number(room.auction_round || 1) === 1 ? "MAIN AUCTION COMPLETED" : `UNSOLD ROUND ${Number(room.auction_round || 1) - 1} COMPLETED`}
+                            </p>
+                            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                <MiniStat label="Total players" value={poolStats?.total ?? 0} />
+                                <MiniStat label="Sold" value={poolStats?.sold ?? 0} />
+                                <MiniStat label="Still unsold" value={poolStats?.unsold ?? 0} />
+                                <MiniStat label="Teams" value={(participants || []).filter((p) => !p.is_spectator && p.participant_role !== "spectator").length} />
+                            </div>
+                            <div className="mt-3 space-y-1.5">
+                                {(participants || []).filter((p) => !p.is_spectator && p.participant_role !== "spectator").map((team) => (
+                                    <div key={team.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                                        <span className="font-medium text-foreground">{team.team_name || team.display_name}</span>
+                                        <span>Spent {formatIndianCurrency(team.purse_spent || 0)} · Remaining {formatIndianCurrency(team.purse_remaining ?? team.purse_total ?? room.purse_limit ?? 0)}</span>
+                                    </div>
+                                ))}
+                            </div>
+                            {Number(room.auction_round || 1) === 1 ? <p className="mt-3 text-[11px] text-muted-foreground">The main player pool is exhausted. Remaining unsold players can enter a separate auction round.</p> : null}
+                        </div>
+                    ) : null}
+
                     {isHost ? (
                         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card/50 px-3 py-2">
                             <span className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">Auctioner controls</span>
@@ -336,7 +359,7 @@ function AuctionView({
                                 <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={() => {
                                     if (confirm(`Start the next unsold auction round for ${poolStats.unsold} remaining players?`)) onStartUnsold();
                                 }}>
-                                    <RotateCcw className="h-3.5 w-3.5" /> Start next unsold round ({poolStats.unsold})
+                                    <RotateCcw className="h-3.5 w-3.5" /> {Number(room.auction_round || 1) === 1 ? "START UNSOLD PLAYER AUCTION" : `Start unsold round ${Number(room.auction_round || 1) + 1}`} ({poolStats.unsold})
                                 </Button>
                             ) : null}
                             {!openLot && !queue?.length ? (

@@ -127,7 +127,8 @@ test("force-end server path bypasses squad validation and preserves player-pool 
     const end = source.indexOf('export const setLineup = createServerFn', start);
     const handler = source.slice(start, end);
     assert.ok(start >= 0 && end > start, "finalizeAuction handler should exist");
-    assert.match(handler, /canForceEndAuction\(room, context\.user\)/);
+    assert.match(handler, /canForceEndAuction\(room, authorizedActor\)/);
+    assert.match(handler, /isGlobalSuperAdminAccount\(context\.user\.id\)/);
     assert.match(handler, /authorized force-end operation/i);
     assert.doesNotMatch(handler, /AuctionPlayerPool\.(?:update|bulkUpdate|create)/);
     assert.match(handler, /status: "AUCTION_COMPLETED"/);

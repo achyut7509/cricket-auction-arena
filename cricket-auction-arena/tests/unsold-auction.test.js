@@ -53,7 +53,8 @@ test("End Auction force-ends without minimum-squad validation", async () => {
     const end = source.indexOf("export const setLineup = createServerFn", start);
     const handler = source.slice(start, end);
     assert.match(handler, /authorized force-end operation/i);
-    assert.match(handler, /canForceEndAuction\(room, context\.user\)/);
+    assert.match(handler, /canForceEndAuction\(room, authorizedActor\)/);
+    assert.match(handler, /isGlobalSuperAdminAccount\(context\.user\.id\)/);
     assert.doesNotMatch(handler, /SQUADS_INCOMPLETE/);
     assert.doesNotMatch(handler, /summarizeSquadCompletion|SQUADS_INCOMPLETE|min_squad_size/);
     assert.match(handler, /event_type: "auction_completed"/);
@@ -61,17 +62,22 @@ test("End Auction force-ends without minimum-squad validation", async () => {
 });
 
 test("completion policy offers round two when incomplete teams and unsold players remain", () => {
-    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 5 }], unsoldCount: 4 }).action, "conduct_unsold_auction");
+    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 5 }], unsoldCount: 4 }).action, "offer_unsold_round");
 });
 
-test("completion policy blocks incomplete squads after round two with no unprocessed lots", () => {
-    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 2 }], unsoldCount: 2, unsoldRoundStarted: true }).action, "blocked_incomplete_squads");
+test("incomplete squads never block termination after all player lots are processed", () => {
+    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 5 }], unsoldCount: 0, unsoldRoundStarted: true }).action, "complete");
+    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 5 }], unsoldCount: 0 }).action, "complete");
+});
+
+test("unsold players are offered as another round even after an earlier unsold round", () => {
+    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 2 }], unsoldCount: 2, unsoldRoundStarted: true }).action, "offer_unsold_round");
 });
 
 test("completion policy requires active lots and remaining players to be resolved", () => {
     assert.equal(evaluateAuctionCompletion({ unprocessedCount: 3 }).action, "continue_auction");
     assert.equal(evaluateAuctionCompletion({ activeLot: true }).action, "close_active_lot");
-    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [] }).action, "complete");
+    assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 5 }] }).action, "complete");
 });
 
 test("completion policy finishes the active round queue before offering the unsold round", () => {

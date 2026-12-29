@@ -130,15 +130,12 @@ export function summarizeSquadCompletion(teams = [], squadRows = [], minimumSqua
     return { teams: summary, incomplete: summary.filter((team) => team.missing > 0), complete: summary.filter((team) => team.missing === 0) };
 }
 
-/** Server completion policy: unsold round first, then strict squad validation. */
-export function evaluateAuctionCompletion({ incompleteTeams = [], unsoldCount = 0, unprocessedCount = 0, activeLot = false, unsoldRoundStarted = false, alreadyCompleted = false } = {}) {
+/** Auction termination is independent of squad minimums. Unsold players are an optional
+ * additional round; incomplete squads must never prevent an authorized operator ending. */
+export function evaluateAuctionCompletion({ unsoldCount = 0, unprocessedCount = 0, activeLot = false, alreadyCompleted = false } = {}) {
     if (alreadyCompleted) return { action: "complete" };
-    if (incompleteTeams.length) {
-        if (Number(unprocessedCount) > 0) return { action: "continue_auction" };
-        if (!unsoldRoundStarted && Number(unsoldCount) > 0) return { action: "conduct_unsold_auction" };
-        return { action: "blocked_incomplete_squads" };
-    }
     if (Number(unprocessedCount) > 0) return { action: "continue_auction" };
     if (activeLot) return { action: "close_active_lot" };
+    if (Number(unsoldCount) > 0) return { action: "offer_unsold_round" };
     return { action: "complete" };
 }

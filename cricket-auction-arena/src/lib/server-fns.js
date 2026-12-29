@@ -152,13 +152,20 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
     );
     const unsold = page.items || page;
     if (!unsold.length) return { ok: false, reason: "none" };
-    // Claim round two with the room's compare-and-swap sequence before changing
-    // pool rows. Concurrent host clicks/automatic settlement can start it only once.
+    // Randomize each pass independently. Every row is selected from the persisted
+    // UNSOLD set, so SOLD players can never enter a later round.
+    for (let i = unsold.length - 1; i > 0; i -= 1) {
+        const random = new Uint32Array(1);
+        crypto.getRandomValues(random);
+        const j = random[0] % (i + 1);
+        [unsold[i], unsold[j]] = [unsold[j], unsold[i]];
+    }
+    // Claim the next round with compare-and-swap before changing pool rows.
+    // Keep the second-and-later round sold count cumulative across repeated rounds.
     const claimed = await casRoom(db, room, {
         unsold_round_started: true,
         auction_round: currentRound + 1,
-        ...(currentRound === 1 ? { first_round_sold_count: Number(room.sold_count || 0) } : {}),
-        second_round_sold_count: currentRound >= 2 ? Number(room.second_round_sold_count || 0) : 0,
+        ...(currentRound === 1 ? { first_round_sold_count: Number(room.sold_count || 0), second_round_sold_count: 0 } : {}),
         unsold_round_total: unsold.length,
         unsold_count: 0,
         unsold_round_started_at: Date.now(),
@@ -1510,7 +1517,11 @@ export const finalizeAuction = createServerFn({ method: "POST" })
         // zero-player teams, unsold lots and unfinished queues must never trap
         // an authorized operator. Unsold re-auction remains available through
         // the explicit Start Unsold Round action before finalization.
-        if (!canForceEndAuction(room, context.user)) {
+        // Re-read the privileged role from D1; the session's role is useful for UI
+        // rendering but is not the authority for a cross-owner administrative action.
+        const isSuperAdmin = await isGlobalSuperAdminAccount(context.user.id);
+        const authorizedActor = { ...context.user, role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : "user" };
+        if (!canForceEndAuction(room, authorizedActor)) {
             return { ok: false, error: "Only the assigned Host, original Auction Creator or Global Super Admin can end this auction." };
         }
 
@@ -1542,8 +1553,8 @@ export const finalizeAuction = createServerFn({ method: "POST" })
                     timer_state: "stopped",
                     ended_at: Date.now(),
                     ended_by: actorName,
-                    end_reason: "Completed after minimum squad validation",
-                    end_mode: "validated_completion",
+                    end_reason: "Force-ended by an authorized auction controller",
+                    end_mode: "force_end",
                 });
                 if (ended) { room = ended; break; }
             }
@@ -1579,7 +1590,7 @@ export const finalizeAuction = createServerFn({ method: "POST" })
                 auction_name: room.name,
                 completed_at: room.ended_at ? new Date(Number(room.ended_at)).toISOString() : new Date().toISOString(),
                 ended_by: room.ended_by || actorName,
-                end_mode: room.end_mode || "validated_completion",
+                end_mode: room.end_mode || "force_end",
                 participant_count: teams.length,
                 spectator_count: participants.filter((participant) => participant.is_spectator || participant.participant_role === "spectator").length,
                 total_sold: Number(room.sold_count || 0),
