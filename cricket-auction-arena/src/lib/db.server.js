@@ -245,6 +245,17 @@ export function entityStore(database = null) {
   return { entities: api, asServiceRole: { entities: api } };
 }
 
+/** Authoritative Global Super Admin check. The caller ID comes from a valid server session;
+ * role, username and reserved account email are re-read from D1 and never trusted from UI state. */
+export async function isGlobalSuperAdminAccount(userId) {
+  if (!userId) return false;
+  await ensureDatabaseSchema(db());
+  const row = await db().prepare(
+    'SELECT id FROM users WHERE id=? AND username=? AND email=? AND role=? LIMIT 1'
+  ).bind(String(userId), HOST_USERNAME, HOST_EMAIL, 'GLOBAL_SUPER_ADMIN').first();
+  return Boolean(row);
+}
+
 export async function getCurrentUser(request) {
   await ensureDatabaseSchema(db());
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') || request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];

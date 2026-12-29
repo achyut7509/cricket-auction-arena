@@ -103,7 +103,7 @@ export function useRoomState(code) {
                     toast.info(message.message || "This auction has been terminated by the Auction Creator.");
                 }
                 if (message.type === "auction-terminated" || message.type === "room-deleted") {
-                    setError(message.message || "This auction is no longer available.");
+                    setError(message.message || "This auction has been deleted by the Super Admin.");
                     try { socket.close(4001, "Auction no longer available"); } catch { /* already closed */ }
                     return;
                 }

@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
-import { publishRoomUpdate, permanentlyDeleteCompletedAuction, countRegisteredUsers } from "@/lib/db.server";
+import { publishRoomUpdate, permanentlyDeleteCompletedAuction, countRegisteredUsers, isGlobalSuperAdminAccount } from "@/lib/db.server";
 import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteAuction, canForceEndAuction, summarizeSquadCompletion, evaluateAuctionCompletion } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
@@ -567,7 +567,7 @@ export const getRoomState = createServerFn({ method: "POST" })
             const deletedPage = await db.entities.AuctionDeletionAudit.filter({ room_code: String(data.roomCode).toUpperCase() }, { sort: "-created_date", limit: 1 }).catch(() => ({ items: [] }));
             const deletion = (deletedPage.items || deletedPage)[0];
             if (deletion?.deleting_user_role === "GLOBAL_SUPER_ADMIN") {
-                return { ok: false, deleted: true, error: "This auction has been terminated by the Global Super Admin." };
+                return { ok: false, deleted: true, error: "This auction has been deleted by the Super Admin." };
             }
             return { ok: false, error: "Room not found." };
         }
@@ -628,9 +628,9 @@ export const getRoomState = createServerFn({ method: "POST" })
                 ok: false,
                 deleted: true,
                 error: context.user.role === "GLOBAL_SUPER_ADMIN"
-                    ? "This auction has been terminated by the Global Super Admin."
+                    ? "This auction has been deleted by the Super Admin."
                     : room.deleted_by_role === "GLOBAL_SUPER_ADMIN"
-                        ? "This auction has been terminated by the Global Super Admin."
+                        ? "This auction has been deleted by the Super Admin."
                         : "This auction has been deleted by its creator.",
                 deletedByRole: room.deleted_by_role || "",
             };
@@ -1928,10 +1928,13 @@ export const deleteAuction = createServerFn({ method: "POST" })
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Auction not found.", status: 404 };
-        // Only the immutable GLOBAL_SUPER_ADMIN principal may delete across creators,
-        // visibility and lifecycle states. Creators retain completed-only self-service deletion.
-        if (context.user.role !== "GLOBAL_SUPER_ADMIN" && !canDeleteAuction(room, context.user)) {
-            throw Object.assign(new Error("Only the original creator may delete their own completed auction. Super Admin access is required to delete other or active auctions."), { status: 403, code: "FORBIDDEN" });
+        // Authenticate first (requireUser), then resolve the reserved administrator identity
+        // directly from D1. A frontend role, session payload field, or user-supplied email is
+        // never sufficient to grant cross-owner deletion. Super Admin is authorized before
+        // any creator/host ownership check; ordinary creators retain completed-only deletion.
+        const isSuperAdmin = await isGlobalSuperAdminAccount(context.user.id);
+        if (!isSuperAdmin && !canDeleteAuction(room, { ...context.user, role: "user" })) {
+            throw Object.assign(new Error("Only the original creator may delete their own completed auction."), { status: 403, code: "FORBIDDEN" });
         }
         const audit = {
             auction_id: room.id, auction_name: room.name, room_code: room.room_code,
@@ -1940,13 +1943,13 @@ export const deleteAuction = createServerFn({ method: "POST" })
             original_creator_display_name: room.created_by_display_name || room.host_name || "",
             deleted_by: context.user.id, deleted_by_username: context.user.email,
             deleted_by_display_name: context.user.full_name || context.user.email,
-            deleting_user_role: context.user.role, deleted_at: new Date().toISOString(),
+            deleting_user_role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : context.user.role, deleted_at: new Date().toISOString(),
             deletion_reason: data.reason, previous_status: room.pre_deletion_status || room.status,
             previous_visibility: room.visibility || "public",
-            super_admin_deletion: context.user.role === "GLOBAL_SUPER_ADMIN",
+            super_admin_deletion: isSuperAdmin,
         };
         // Persist a closed state before broadcasting so every concurrent bid is rejected.
-        if (context.user.role === "GLOBAL_SUPER_ADMIN" && room.deletion_status !== "pending") {
+        if (isSuperAdmin && room.deletion_status !== "pending") {
             await db.entities.AuctionRoom.update(room.id, {
                 // CANCELLED is non-biddable but remains visible in the admin list if
                 // delivery fails, allowing the administrator to retry cleanup.
@@ -1955,14 +1958,14 @@ export const deleteAuction = createServerFn({ method: "POST" })
             });
         }
         // The existing per-room Durable Object stops its alarm, notifies and closes all sockets.
-        const isGlobalTermination = context.user.role === "GLOBAL_SUPER_ADMIN";
+        const isGlobalTermination = isSuperAdmin;
         try {
             await publishRoomUpdate(room.room_code, {
                 type: isGlobalTermination ? "auction-terminated" : "room-deleted",
                 deleted: true,
                 reason: isGlobalTermination ? "super_admin_deletion" : "creator_deletion",
                 message: isGlobalTermination
-                    ? "This auction has been terminated by the Global Super Admin."
+                    ? "This auction has been deleted by the Super Admin."
                     : "This auction has been deleted by its creator.",
             });
         } catch (error) {
@@ -2022,7 +2025,7 @@ export const getOperationalMetrics = createServerFn({ method: "POST" })
 export const listAllAuctionsForHost = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (context.user.role !== "GLOBAL_SUPER_ADMIN") {
+        if (!(await isGlobalSuperAdminAccount(context.user.id))) {
             throw Object.assign(new Error("Global Super Admin access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
@@ -2073,7 +2076,7 @@ export const listAllAuctionsForHost = createServerFn({ method: "POST" })
 export const getAuctionDeletionHistory = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (context.user.role !== "GLOBAL_SUPER_ADMIN") {
+        if (!(await isGlobalSuperAdminAccount(context.user.id))) {
             throw Object.assign(new Error("Global Super Admin access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
@@ -2186,6 +2189,7 @@ export const browseRooms = createServerFn({ method: "POST" })
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const user = context.user;
+        const isSuperAdmin = await isGlobalSuperAdminAccount(user.id);
         if (data.scope === "public") {
             const page = await db.entities.AuctionRoom.filter(
                 { visibility: "public", status: { $in: ["WAITING", "READY"] } },
@@ -2202,7 +2206,7 @@ export const browseRooms = createServerFn({ method: "POST" })
                     ...r,
                     joined: participants.filter((p) => p.room_id === r.id).length,
                     isMine: participants.some((p) => p.room_id === r.id && p.user_id === user.id),
-                        canDelete: user.role === "GLOBAL_SUPER_ADMIN" || (r.created_by || r.host_user_id) === user.id,
+                        canDelete: isSuperAdmin || (r.created_by || r.host_user_id) === user.id,
                 })),
             };
         }
@@ -2231,7 +2235,7 @@ export const browseRooms = createServerFn({ method: "POST" })
                     sold_count: pool.filter((p) => p.status === "sold").length,
                     unsold_count: pool.filter((p) => p.status === "unsold").length,
                     total_expenditure: squads.filter((p) => p.room_id === r.id).reduce((sum, p) => sum + Number(p.purchase_price || 0), 0),
-                    canDelete: String(r.created_by || "") === String(user.id) && completed.includes(r.status),
+                    canDelete: isSuperAdmin || (String(r.created_by || "") === String(user.id) && completed.includes(r.status)),
                 };
             }).sort((a, b) => new Date(b.created_date) - new Date(a.created_date)),
         };

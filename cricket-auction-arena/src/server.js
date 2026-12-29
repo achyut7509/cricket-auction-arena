@@ -118,7 +118,7 @@ export class RoomRealtimeDurableObject {
                 try {
                     socket.send(message);
                     delivered += 1;
-                    if (['auction-terminated', 'room-deleted'].includes(payload.type)) socket.close(4001, payload.type === 'auction-terminated' ? 'Auction terminated by Global Super Admin' : 'Auction deleted');
+                    if (['auction-terminated', 'room-deleted'].includes(payload.type)) socket.close(4001, payload.type === 'auction-terminated' ? 'Auction deleted by Super Admin' : 'Auction deleted');
                 } catch {
                     try { socket.close(1011, 'Broadcast failed'); } catch { /* already closed */ }
                 }
