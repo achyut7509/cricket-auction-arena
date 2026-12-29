@@ -1,4 +1,3 @@
-import { canDeleteCompletedAuction, canDeleteAuction, canForceEndAuction } from "../src/lib/auction-calculations.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -64,75 +63,4 @@ test("maximum bid reserves mandatory minimum slots rather than optional maximum 
         minPlayerPrice: 20,
     });
     assert.equal(maximum, 900);
-});
-
-
-test("only the original creator can delete their completed auction", () => {
-    const room = { created_by: "host-1", status: "AUCTION_COMPLETED" };
-    assert.equal(canDeleteCompletedAuction(room, { id: "host-1", role: "user" }), true);
-    assert.equal(canDeleteCompletedAuction(room, { id: "host-2", role: "host" }), false);
-    assert.equal(canDeleteCompletedAuction(room, { id: "host-2", role: "admin" }), false);
-});
-
-test("live, paused and waiting auctions cannot be deleted by their creator", () => {
-    for (const status of ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"]) {
-        assert.equal(canDeleteCompletedAuction({ created_by: "host-1", status }, { id: "host-1" }), false);
-    }
-});
-
-
-test("Super Admin can delete any public/private room in any lifecycle state", () => {
-    for (const status of ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD", "AUCTION_COMPLETED", "CANCELLED"]) {
-        for (const visibility of ["public", "private"]) {
-            const room = { created_by: "another-user", status, visibility };
-            assert.equal(canDeleteAuction(room, { id: "super-admin", role: "GLOBAL_SUPER_ADMIN" }), true);
-        }
-    }
-});
-
-test("ordinary users cannot delete another creator's room or active rooms", () => {
-    assert.equal(canDeleteAuction({ created_by: "other", status: "AUCTION_COMPLETED" }, { id: "user-1", role: "user" }), false);
-    assert.equal(canDeleteAuction({ created_by: "user-1", status: "AUCTION_LIVE" }, { id: "user-1", role: "user" }), false);
-    assert.equal(canDeleteAuction({ created_by: "user-1", status: "AUCTION_COMPLETED" }, { id: "user-1", role: "user" }), true);
-});
-
-test("legacy host and platform admin roles do not receive global deletion privileges", () => {
-    const room = { created_by: "someone-else", status: "AUCTION_LIVE", visibility: "private" };
-    assert.equal(canDeleteAuction(room, { id: "legacy-host", role: "host" }), false);
-    assert.equal(canDeleteAuction(room, { id: "platform-admin", role: "admin" }), false);
-    assert.equal(canDeleteAuction(room, { id: "global", role: "GLOBAL_SUPER_ADMIN" }), true);
-});
-
-
-test("force-end authority belongs only to the original creator and Global Super Admin", () => {
-    const room = { created_by: "creator-1", host_user_id: "assigned-host" };
-    assert.equal(canForceEndAuction(room, { id: "creator-1", role: "user" }), true);
-    assert.equal(canForceEndAuction(room, { id: "global-admin", role: "GLOBAL_SUPER_ADMIN" }), true);
-    assert.equal(canForceEndAuction(room, { id: "assigned-host", role: "host" }), false);
-    assert.equal(canForceEndAuction(room, { id: "bidder", role: "user" }), false);
-    assert.equal(canForceEndAuction(room, { id: "spectator", role: "user" }), false);
-});
-
-test("force-end authorization is independent of auction lifecycle and squad completion", () => {
-    for (const status of ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD", "AUCTION_COMPLETED"]) {
-        assert.equal(canForceEndAuction({ created_by: "creator-1", status, min_squad_size: 5 }, { id: "creator-1" }), true);
-    }
-});
-
-
-test("force-end server path bypasses squad and queue validation and preserves player-pool statuses", async () => {
-    const fs = await import("node:fs/promises");
-    const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
-    const start = source.indexOf('export const finalizeAuction = createServerFn');
-    const end = source.indexOf('export const setLineup = createServerFn', start);
-    const handler = source.slice(start, end);
-    assert.ok(start >= 0 && end > start, "finalizeAuction handler should exist");
-    assert.match(handler, /canForceEndAuction\(room, context\.user\)/);
-    assert.match(handler, /Force-end is an explicit creator\/Super Admin override/);
-    assert.doesNotMatch(handler, /UNSOLD_ROUND_AVAILABLE|SQUADS_INCOMPLETE|PLAYERS_REMAIN/);
-    assert.doesNotMatch(handler, /AuctionPlayerPool\.(?:update|bulkUpdate|create)/);
-    assert.match(handler, /status: "AUCTION_COMPLETED"/);
-    assert.match(handler, /end_mode: "force_ended"/);
-    assert.match(handler, /timer_state: "stopped"/);
-    assert.match(handler, /compareAndSwap|casRoom/);
 });

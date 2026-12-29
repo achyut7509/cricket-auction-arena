@@ -99,7 +99,3 @@ Auction pools are built exclusively from Host-imported or Host-created player re
 ## Important migration note
 
 Existing Base44-hosted data is not automatically copied. Export the entity data from the old Base44 app as JSON/CSV and import player/stat CSVs using the application's admin import workflow. Auction rooms, active sessions, bids, and match history require a structured export/import if they must be retained.
-
-## Global Super Admin
-
-The reserved `host@123` account receives the `GLOBAL_SUPER_ADMIN` role and the application-wide auction control center at `/admin/rooms`. See `GLOBAL_SUPER_ADMIN_IMPLEMENTATION_REPORT.md` and `SUPER_ADMIN_GLOBAL_ROOM_CONTROL.md` for authorization, private-room access, audit, termination and deployment details. Fresh databases must configure the `SUPER_ADMIN_PASSWORD` Worker secret before the first bootstrap login; existing accounts retain their stored password hash.

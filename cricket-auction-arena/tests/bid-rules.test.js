@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, getRoomBidIncrement, getRoomBidValidation } from "../src/lib/bid-rules.js";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, calculateBidStrategy } from "../src/lib/auction-calculations.js";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid } from "../src/lib/auction-calculations.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -62,31 +62,27 @@ test("All-In is available only on the final mandatory squad slot", () => {
     assert.equal(isFinalRequiredSlot(11, 11), false);
 });
 
-test("open-bid lots use the host-configured initial timer", () => {
+test("each open-bid lot starts with a server deadline exactly 60 seconds ahead", () => {
     assert.equal(OPEN_BID_TIMER_SECONDS, 60);
     assert.equal(getInitialOpenBidDeadline(1_000), 61_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 45), 46_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 5), 6_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 120), 121_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 1), 2_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 180), 181_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 600), 601_000);
 });
 
-test("accepted bids reset to the configured duration outside the final window", () => {
+test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the original deadline", () => {
     const end = 60_000;
     for (const remainingSeconds of [55, 48, 40, 30, 20, 16]) {
         const acceptedAt = end - remainingSeconds * 1000;
-        assert.equal(getLotEndAfterBid(end, acceptedAt, 12, 15), acceptedAt + 12_000, `${remainingSeconds}s remaining`);
+        assert.equal(getLotEndAfterBid(end, acceptedAt, 15, 15), end, `${remainingSeconds}s remaining`);
     }
 });
 
-test("accepted bids in the configured final window use the final-window duration", () => {
+test("a bid in the final 15 seconds resets the deadline to acceptance time plus 15 seconds", () => {
     const end = 60_000;
-    assert.equal(getLotEndAfterBid(end, 45_000, 12, 15), 60_000, "exactly 15s remaining resets to 15s");
-    assert.equal(getLotEndAfterBid(end, 46_000, 12, 15), 61_000, "14s remaining resets to 15s");
-    assert.equal(getLotEndAfterBid(end, 57_000, 12, 15), 72_000, "3s remaining resets to 15s");
-    assert.equal(getLotEndAfterBid(end, 30_000, 12, 0), 42_000, "zero disables final-window override");
+    assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), 60_000, "exactly 15s remaining gives a 15s deadline");
+    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 61_000, "14s remaining resets to now + 15s");
+    assert.equal(getLotEndAfterBid(end, 57_000, 15, 15), 72_000, "3s remaining resets to now + 15s");
+    assert.equal(getLotEndAfterBid(72_000, 60_000, 15, 15), 75_000, "a subsequent late bid resets again to now + 15s");
+    assert.equal(getLotEndAfterBid(72_000, 56_000, 15, 15), 72_000, "more than 15s remaining does not extend");
+    assert.equal(getLotEndAfterBid(72_000, 72_000, 15, 15), 72_000, "expired lot does not extend");
 });
 
 
@@ -103,14 +99,16 @@ test("continuous bidding accepts repeated teams whenever they are no longer cons
     assert.equal(current, 40);
 });
 
-test("configured reset and anti-sniping timers are independently applied", () => {
+test("timer extension is unchanged above 15 seconds and resets to acceptance time plus 15 seconds in final window", () => {
     const originalDeadline = 60_000;
-    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 8, 15), 38_000);
-    assert.equal(getLotEndAfterBid(originalDeadline, 45_000, 8, 15), 60_000);
-    assert.equal(getLotEndAfterBid(originalDeadline, 51_000, 8, 15), 66_000);
-    assert.equal(getLotEndAfterBid(66_000, 60_000, 8, 15), 75_000);
-    assert.equal(getLotEndAfterBid(500_000, 200_000, 180, 65), 380_000, "normal bid uses 180s reset");
-    assert.equal(getLotEndAfterBid(260_000, 200_000, 180, 65), 265_000, "bid inside 65s window resets to 65s");
+    assert.equal(getLotEndAfterBid(originalDeadline, 12_000, 15, 15), originalDeadline); // 48s remain
+    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 15, 15), originalDeadline); // 30s remain
+    assert.equal(getLotEndAfterBid(originalDeadline, 40_000, 15, 15), originalDeadline); // 20s remain
+    assert.equal(getLotEndAfterBid(originalDeadline, 44_000, 15, 15), originalDeadline); // 16s remain
+    const firstExtension = getLotEndAfterBid(originalDeadline, 45_000, 15, 15);
+    assert.equal(firstExtension, 60_000);
+    assert.equal(getLotEndAfterBid(firstExtension, 51_000, 15, 15), 66_000);
+    assert.equal(getLotEndAfterBid(66_000, 60_000, 15, 15), 75_000);
 });
 
 test("increment validation is relative to the latest reference, not zero", () => {
@@ -249,41 +247,4 @@ test("flexible custom bids use the separate minimum custom increment", () => {
     };
     assert.equal(getRoomBidValidation(11, 10, 5, room, true).valid, true);
     assert.equal(getRoomBidValidation(11, 10, 5, room, false).valid, false);
-});
-
-
-test("bidder hold allowance is shared per nominated player and not per bidder", () => {
-    assert.deepEqual(calculateBidderHoldState({
-        bidder_hold_enabled: true, bidder_hold_count: 2, current_lot_holds_used: 1,
-        bidder_hold_seconds: 30, status: "AUCTION_LIVE", hold_ends_at: 0,
-    }), { enabled: true, maximum: 2, used: 1, remaining: 1, active: false, holdEndsAt: 0, durationSeconds: 30 });
-});
-
-test("bidder hold state disables holds and recognises an active server hold", () => {
-    assert.equal(calculateBidderHoldState({ bidder_hold_enabled: false, bidder_hold_count: 2 }).remaining, 0);
-    const active = calculateBidderHoldState({
-        bidder_hold_enabled: true, bidder_hold_count: 2, current_lot_holds_used: 2,
-        bidder_hold_seconds: 30, status: "AUCTION_HELD", hold_ends_at: 123456,
-    });
-    assert.equal(active.remaining, 0);
-    assert.equal(active.active, true);
-    assert.equal(active.holdEndsAt, 123456);
-});
-
-
-test("strategic bid recommendations snap to legal increments and affordable ceiling", () => {
-    const plan = calculateBidStrategy({ cap: 78, nextMinimum: 15, reference: 10, increment: 5, rawWalkAway: 77 });
-    assert.equal(plan.canBid, true);
-    assert.equal(plan.walkAway, 75);
-    assert.equal(plan.conservative, 50);
-    assert.equal(plan.balanced, 65);
-    assert.equal(plan.aggressive, 75);
-    assert.equal(plan.maximumValid, 75);
-});
-
-test("strategic bid assistant disables recommendations when the next valid bid is unaffordable", () => {
-    const plan = calculateBidStrategy({ cap: 13, nextMinimum: 15, reference: 10, increment: 5, rawWalkAway: 20 });
-    assert.equal(plan.canBid, false);
-    assert.equal(plan.walkAway, 0);
-    assert.equal(plan.maximumValid, 10);
 });

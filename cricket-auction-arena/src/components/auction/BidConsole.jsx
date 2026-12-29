@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { getBidIncrementValidation, getNextMinimumBid, getQuickBidCards, getRoomBidIncrement } from "@/lib/bid-rules";
-import { calculateBidderHoldState } from "@/lib/auction-calculations";
 
 function newKey() {
     return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -49,14 +48,10 @@ export function BidConsole({
     const leading = me && room?.current_high_bidder_id === me.id;
     const isSpectator = me?.is_spectator || me?.participant_role === "spectator";
     const timerStarted = Number(room?.lot_ends_at || 0) > 0;
-    const holdState = calculateBidderHoldState(room || {});
-    const holdsAllowed = holdState.maximum;
-    const holdsRemaining = holdState.remaining;
-    // Resolve hold state before deriving whether bidding is closed. Reading this
-    // const earlier triggers a temporal-dead-zone runtime error in production.
-    const holdActive = holdState.active || Number(room?.hold_ends_at || 0) > Date.now();
-    const closed = !isLive || !timerStarted || remaining <= 0 || holdActive;
+    const closed = !isLive || !timerStarted || remaining <= 0;
     const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
+    const holdsAllowed = Math.max(0, Number(room?.bidder_hold_count || 0));
+    const holdsRemaining = Math.max(0, holdsAllowed - Number(me?.holds_used || 0));
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
         const bidAmount = Math.round(Number(value));
@@ -202,8 +197,8 @@ export function BidConsole({
 
             {!isSpectator && holdsAllowed > 0 ? (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> {holdActive ? `Hold active by ${room.active_hold_by || "a bidder"}` : `${holdsRemaining} of ${holdsAllowed} shared holds remaining for this player`} · {holdState.durationSeconds}s each</div>
-                    <Button size="sm" variant="outline" disabled={disabled || holdActive || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>{holdActive ? "Hold active" : holdsRemaining <= 0 ? "No holds left" : "Request hold"}</Button>
+                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
+                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
                 </div>
             ) : null}
 

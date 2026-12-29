@@ -13,7 +13,7 @@ const NAV = [
 export function AppShell({ children }) {
     const { user, logout } = useAuth();
     const pathname = useRouterState({ select: (s) => s.location.pathname });
-    const isAdmin = user?.role === "admin" || user?.role === "GLOBAL_SUPER_ADMIN";
+    const isAdmin = user?.role === "admin" || user?.role === "host";
 
     return (
         <div className="min-h-screen arena-bg">
@@ -44,14 +44,14 @@ export function AppShell({ children }) {
                         ))}
                         {isAdmin && (
                             <Link
-                                to={user?.role === "GLOBAL_SUPER_ADMIN" ? "/admin/rooms" : "/admin"}
+                                to={user?.role === "host" ? "/admin/players" : "/admin"}
                                 className={cn(
                                     "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition",
                                     pathname.startsWith("/admin") ? "bg-accent/15 text-accent" : "text-muted-foreground hover:text-accent",
                                 )}
                             >
                                 <Shield className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">{user?.role === "GLOBAL_SUPER_ADMIN" ? "Super Admin" : "Admin"}</span>
+                                <span className="hidden sm:inline">{user?.role === "host" ? "Host" : "Admin"}</span>
                             </Link>
                         )}
                     </nav>

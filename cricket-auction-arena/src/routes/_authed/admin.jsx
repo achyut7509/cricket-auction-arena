@@ -20,11 +20,11 @@ function AdminLayout() {
     const { user, isLoadingAuth } = useAuth();
     const pathname = useRouterState({ select: (s) => s.location.pathname });
     const navigate = useNavigate();
-    const isHost = user?.role === "GLOBAL_SUPER_ADMIN";
+    const isHost = user?.role === "host";
 
     useEffect(() => {
         if (isHost && (pathname === "/admin" || pathname === "/admin/")) {
-            navigate({ to: "/admin/rooms", replace: true });
+            navigate({ to: "/admin/players", replace: true });
         }
     }, [isHost, navigate, pathname]);
 
@@ -42,16 +42,16 @@ function AdminLayout() {
     }
 
     if (isHost && !["/admin/players", "/admin/rooms"].includes(pathname)) {
-        return <p className="text-center text-sm text-muted-foreground">Opening Global Super Admin dashboard…</p>;
+        return <p className="text-center text-sm text-muted-foreground">Opening player management…</p>;
     }
 
-    const tabs = isHost ? TABS.filter(({ to }) => ["/admin/players", "/admin/rooms"].includes(to)) : TABS.filter(({ to }) => to !== "/admin/rooms");
+    const tabs = isHost ? TABS.filter(({ to }) => ["/admin/players", "/admin/rooms"].includes(to)) : TABS;
 
     return (
         <div>
             <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-border/70 bg-card/50 p-1.5">
                 <span className="ml-1 mr-2 flex items-center gap-1.5 text-[10.5px] uppercase tracking-[0.16em] text-accent">
-                    <Shield className="h-3 w-3" /> {isHost ? "Global Super Admin" : "Admin"}
+                    <Shield className="h-3 w-3" /> {isHost ? "Host" : "Admin"}
                 </span>
                 {tabs.map(({ to, label, icon: Icon }) => (
                     <Link
