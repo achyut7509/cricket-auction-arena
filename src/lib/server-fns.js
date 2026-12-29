@@ -2,7 +2,15 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
-import { publishRoomUpdate, permanentlyDeleteCompletedAuction, countRegisteredUsers, isGlobalSuperAdminAccount } from "@/lib/db.server";
+import { createServerOnlyFn } from "@tanstack/react-start";
+
+// Keep database implementation out of the browser graph. These server-only
+// bridges are invoked exclusively from createServerFn handlers below.
+const dbServer = createServerOnlyFn(async () => import("@/lib/db.server"));
+const publishRoomUpdate = async (...args) => (await dbServer()).publishRoomUpdate(...args);
+const permanentlyDeleteCompletedAuction = async (...args) => (await dbServer()).permanentlyDeleteCompletedAuction(...args);
+const countRegisteredUsers = async (...args) => (await dbServer()).countRegisteredUsers(...args);
+const isGlobalSuperAdminAccount = async (...args) => (await dbServer()).isGlobalSuperAdminAccount(...args);
 import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteAuction, canForceEndAuction, canEndAuction, summarizeSquadCompletion } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
