@@ -100,7 +100,7 @@ function RoomPageContent() {
     if (!state?.room) return null;
     if (pathname !== `/room/${code}`) return <Outlet />;
 
-    const { room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid } = state;
+    const { room, participants, highestBidder, me, isHost, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid } = state;
     const isMember = state.isMember;
 
     const runBid = async (amount, idempotencyKey, allIn = false, customBid = false, expectedCurrentBid) => {
@@ -163,13 +163,15 @@ function RoomPageContent() {
                     participants={participants}
                     me={me}
                     isHost={isHost}
-                    busy={busy === "start"}
+                    canForceEnd={canForceEnd}
+                    busy={!!busy}
                     onStart={() => run("start", () => start({ data: { roomCode: code } }), "Auction started")}
+                    onForceEnd={() => run("finalize", () => finalize({ data: { roomCode: code } }), "Auction ended")}
                     onLeave={() => run("leave", () => leave({ data: { roomCode: code } }), "Left the room")}
                 />
             ) : ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status) ? (
                 <AuctionView
-                    room={room} participants={participants} highestBidder={highestBidder} me={me} isHost={isHost} lot={lot} queue={queue} mySquad={mySquad}
+                    room={room} participants={participants} highestBidder={highestBidder} me={me} isHost={isHost} canForceEnd={canForceEnd} lot={lot} queue={queue} mySquad={mySquad}
                     events={events} analyticsData={analyticsData} poolStats={poolStats} mySealedBid={mySealedBid} nextMinBid={nextMinBid} maxBid={maxBid}
                     serverOffset={serverOffset}
                     busy={busy} code={code}
@@ -193,7 +195,7 @@ function RoomPageContent() {
 }
 
 function AuctionView({
-    room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
+    room, participants, highestBidder, me, isHost, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
     serverOffset, onNominate, onBid, onSealedBid, onPause, onResume, onUseHold, onStartUnsold, onSettle, onSkip, onFinalize, onHold,
 }) {
     const timerRemaining = useCountdown(room.lot_ends_at || 0, serverOffset);
@@ -312,11 +314,13 @@ function AuctionView({
                             {!openLot && !queue?.length ? (
                                 <span className="text-[10.5px] text-muted-foreground">No available players remain. Start the unsold round or end the auction.</span>
                             ) : null}
-                            <Button size="sm" variant="destructive" className="gap-1.5" disabled={!!busy} onClick={() => {
-                                if (confirm("End this auction now? Any player currently on the block will be marked unsold. The auction cannot be resumed.")) onFinalize();
-                            }}>
-                                <Square className="h-3.5 w-3.5" /> End auction
-                            </Button>
+                            {canForceEnd ? (
+                                <Button size="sm" variant="destructive" className="gap-1.5" disabled={!!busy} onClick={() => {
+                                    if (confirm("Force-end this auction now? Squad minimums and completion checks will be bypassed. Existing bids, sold players, unsold states, purses and auction history will be preserved. The auction cannot be resumed.")) onFinalize();
+                                }}>
+                                    <Square className="h-3.5 w-3.5" /> End auction
+                                </Button>
+                            ) : null}
                             <Button asChild size="sm" variant="ghost" className="ml-auto gap-1 text-[11.5px]">
                                 <Link to="/room/$code/results" params={{ code }}>Results <ArrowRight className="h-3 w-3" /></Link>
                             </Button>

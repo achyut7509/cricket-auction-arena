@@ -96,3 +96,11 @@ export function canDeleteAuction(room, user) {
     if (String(user.role || "").toUpperCase() === "GLOBAL_SUPER_ADMIN") return true;
     return canDeleteCompletedAuction(room, user);
 }
+
+
+/** Only the immutable auction creator or Global Super Admin may force-end an auction. */
+export function canForceEndAuction(room, user) {
+    if (!room || !user?.id) return false;
+    return String(room.created_by || '') === String(user.id)
+        || String(user.role || '').toUpperCase() === 'GLOBAL_SUPER_ADMIN';
+}
