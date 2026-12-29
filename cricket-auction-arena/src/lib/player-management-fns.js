@@ -16,7 +16,7 @@ const playerSchema = z.object({
 });
 
 async function requireHost(context) {
-  if (context.user?.role !== "host") {
+  if (context.user?.role !== "GLOBAL_SUPER_ADMIN") {
     throw Object.assign(new Error("Host access required."), { status: 403 });
   }
   return context.user;

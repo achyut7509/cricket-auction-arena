@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
-import { publishRoomUpdate, permanentlyDeleteCompletedAuction } from "@/lib/db.server";
+import { publishRoomUpdate, permanentlyDeleteCompletedAuction, countRegisteredUsers } from "@/lib/db.server";
 import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteAuction } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
@@ -41,7 +41,7 @@ async function myParticipant(db, room, userId) {
 }
 
 function canControlRoom(room, user) {
-    return user.role === "host"
+    return user.role === "GLOBAL_SUPER_ADMIN"
         || room.host_user_id === user.id
         || room.created_by === user.id;
 }
@@ -422,6 +422,7 @@ export const createRoom = createServerFn({ method: "POST" })
         });
         await db.entities.AuctionRoom.update(room.id, { participant_count: 1, bidder_count: 1, spectator_count: 0 });
         await logEvent(db, room.id, "room_created", `${data.teamName} opened the room`, data.teamName);
+        await publishRoomUpdate(room.room_code, { type: "room_created", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
 
         return {
             ok: true,
@@ -508,6 +509,7 @@ export const joinRoom = createServerFn({ method: "POST" })
             joined_at: new Date().toISOString(),
         });
         await logEvent(db, room.id, "participant_joined", `${data.teamName} joined the room`, data.teamName);
+        await publishRoomUpdate(room.room_code, { type: "participant_joined", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true, roomCode: room.room_code, participantId: participant.id };
     });
 
@@ -537,6 +539,7 @@ export const leaveRoom = createServerFn({ method: "POST" })
             });
         }
         await logEvent(db, room.id, "participant_left", `${me.team_name} left the room`, me.team_name);
+        await publishRoomUpdate(room.room_code, { type: "participant_left", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -547,7 +550,14 @@ export const getRoomState = createServerFn({ method: "POST" })
         const db = context.getDB().asServiceRole;
         const user = context.user;
         let room = await loadRoom(db, data.roomCode);
-        if (!room) return { ok: false, error: "Room not found." };
+        if (!room) {
+            const deletedPage = await db.entities.AuctionDeletionAudit.filter({ room_code: String(data.roomCode).toUpperCase() }, { sort: "-created_date", limit: 1 }).catch(() => ({ items: [] }));
+            const deletion = (deletedPage.items || deletedPage)[0];
+            if (deletion?.deleting_user_role === "GLOBAL_SUPER_ADMIN") {
+                return { ok: false, deleted: true, error: "This auction has been terminated by the Global Super Admin." };
+            }
+            return { ok: false, error: "Room not found." };
+        }
 
         // Repair legacy active lots whose deadline was persisted in epoch seconds.
         // If an active lot has no deadline, recover it using its saved initial timer
@@ -600,14 +610,14 @@ export const getRoomState = createServerFn({ method: "POST" })
                 room = await loadRoom(db, data.roomCode);
             }
         }
-        if (room.status === "DELETED" || room.deletion_status === "deleted") {
+        if (room.status === "DELETED" || ["pending", "deleted"].includes(room.deletion_status)) {
             return {
                 ok: false,
                 deleted: true,
-                error: context.user.role === "host"
-                    ? "This auction has been removed by the Host."
-                    : room.deleted_by_role === "host"
-                        ? "This auction has been removed by the Host."
+                error: context.user.role === "GLOBAL_SUPER_ADMIN"
+                    ? "This auction has been terminated by the Global Super Admin."
+                    : room.deleted_by_role === "GLOBAL_SUPER_ADMIN"
+                        ? "This auction has been terminated by the Global Super Admin."
                         : "This auction has been deleted by its creator.",
                 deletedByRole: room.deleted_by_role || "",
             };
@@ -619,10 +629,14 @@ export const getRoomState = createServerFn({ method: "POST" })
             { room_id: room.id, is_spectator: false }, { sort: "joined_at", limit: 20 },
         );
         const participants = bidderPage.items || bidderPage;
+        const adminSpectatorPage = user.role === "GLOBAL_SUPER_ADMIN"
+            ? await db.entities.AuctionParticipant.filter({ room_id: room.id, is_spectator: true }, { sort: "joined_at", limit: 10000 })
+            : { items: [] };
+        const adminSpectators = adminSpectatorPage.items || adminSpectatorPage;
         const me = await myParticipant(db, room, user.id);
         if (me && me.is_spectator && !participants.some((p) => p.id === me.id)) participants.push(me);
         const isHost = canControlRoom(room, user);
-        const isMember = !!me || isHost || user.role === "admin";
+        const isMember = !!me || isHost;
 
         // Presence is refreshed at most once every 45s — never on every poll.
         const now = Date.now();
@@ -743,6 +757,7 @@ export const getRoomState = createServerFn({ method: "POST" })
                 && (room.lot_ends_at || 0) <= Date.now(),
             room,
             participants,
+            adminSpectators,
             highestBidder,
             me,
             isHost,
@@ -820,6 +835,7 @@ export const startAuction = createServerFn({ method: "POST" })
             const first = await nextAvailableLot(db, updated, "");
             if (first) await openLot(db, updated, first);
         }
+        await publishRoomUpdate(room.room_code, { type: "auction_started", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -1432,6 +1448,7 @@ export const overrideBasePrice = createServerFn({ method: "POST" })
         if (!row) return { ok: false, error: "Player not in pool." };
         await db.entities.AuctionPlayerPool.update(row.id, { base_price: data.basePrice, is_override: true, price_tier: priceTier(row.performance_score) });
         await logEvent(db, room.id, "base_price_override", `${row.full_name} base price set to ${data.basePrice}`, context.user.full_name || "Host");
+        await publishRoomUpdate(room.room_code, { type: "room_settings_updated", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -1515,6 +1532,7 @@ export const finalizeAuction = createServerFn({ method: "POST" })
             bids: bidsPage.items || bidsPage,
         });
         await logEvent(db, room.id, "auction_completed", "Auction ended by Host; all remaining players marked unsold", context.user.full_name || "Host");
+        await publishRoomUpdate(room.room_code, { type: "auction_completed", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -1677,6 +1695,7 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
             match_format: data.format,
         });
         await logEvent(db, room.id, "match_completed", `Match ${matchNumber}: ${result.resultText}`, "Simulation");
+        await publishRoomUpdate(room.room_code, { type: "match_completed", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true, matchId: match.id, matchNumber, resultText: result.resultText };
     });
 
@@ -1689,7 +1708,7 @@ export const getMatch = createServerFn({ method: "POST" })
         if (!match) return { ok: false, error: "Match not found." };
         const room = await db.entities.AuctionRoom.get(match.room_id).catch(() => null);
         const me = room ? await myParticipant(db, room, context.user.id) : null;
-        if (!room || (!me && room.host_user_id !== context.user.id && context.user.role !== "admin")) {
+        if (!room || (!me && room.host_user_id !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN")) {
             return { ok: false, error: "You are not in this room." };
         }
         const deliveriesPage = await db.entities.MatchDelivery.filter({ match_id: match.id }, { sort: "sequence", limit: 700 });
@@ -1713,12 +1732,13 @@ export const getRoomResults = createServerFn({ method: "POST" })
         if (!room) return { ok: false, error: "Room not found." };
         if (room.status === "DELETED" || room.deletion_status === "deleted") return { ok: false, error: "This auction has been deleted." };
         const me = await myParticipant(db, room, context.user.id);
-        if (!me && room.host_user_id !== context.user.id && room.created_by !== context.user.id && context.user.role !== "admin") {
+        if (!me && room.host_user_id !== context.user.id && room.created_by !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN") {
             return { ok: false, error: "You are not in this room." };
         }
-        const teamsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { sort: "joined_at", limit: 20 });
-        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 2000 });
-        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 5000 });
+        const globalAdmin = context.user.role === "GLOBAL_SUPER_ADMIN";
+        const teamsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { sort: "joined_at", limit: globalAdmin ? 10000 : 20 });
+        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: globalAdmin ? 10000 : 2000 });
+        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: globalAdmin ? 10000 : 5000 });
         const bidPage = await db.entities.AuctionBid.filter({ room_id: room.id }, { sort: "-created_date", limit: 10000 });
         const resultPage = await db.entities.AuctionResult.filter({ room_id: room.id }, { limit: 1 });
         return {
@@ -1748,7 +1768,7 @@ export const getRoomPool = createServerFn({ method: "POST" })
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
         const me = await myParticipant(db, room, context.user.id);
-        if (!me && room.host_user_id !== context.user.id && context.user.role !== "admin") {
+        if (!me && room.host_user_id !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN") {
             return { ok: false, error: "You are not in this room." };
         }
         const query = { room_id: room.id };
@@ -1771,6 +1791,7 @@ export const cancelRoom = createServerFn({ method: "POST" })
         }
         await db.entities.AuctionRoom.update(room.id, { status: "CANCELLED", current_lot_status: "idle", lot_ends_at: 0 });
         await logEvent(db, room.id, "room_cancelled", "Room cancelled", context.user.full_name || "Admin");
+        await publishRoomUpdate(room.room_code, { type: "room_cancelled", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true };
     });
 
@@ -1781,10 +1802,9 @@ export const deleteAuction = createServerFn({ method: "POST" })
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Auction not found.", status: 404 };
-        // The application Super Admin (host@123, role=host) and platform admins
-        // may remove any auction regardless of creator, visibility, or lifecycle state.
-        // Ordinary users retain the existing creator + completed-only restriction.
-        if (!canDeleteAuction(room, context.user)) {
+        // Only the immutable GLOBAL_SUPER_ADMIN principal may delete across creators,
+        // visibility and lifecycle states. Creators retain completed-only self-service deletion.
+        if (context.user.role !== "GLOBAL_SUPER_ADMIN" && !canDeleteAuction(room, context.user)) {
             throw Object.assign(new Error("Only the original creator may delete their own completed auction. Super Admin access is required to delete other or active auctions."), { status: 403, code: "FORBIDDEN" });
         }
         const audit = {
@@ -1795,13 +1815,33 @@ export const deleteAuction = createServerFn({ method: "POST" })
             deleted_by: context.user.id, deleted_by_username: context.user.email,
             deleted_by_display_name: context.user.full_name || context.user.email,
             deleting_user_role: context.user.role, deleted_at: new Date().toISOString(),
-            deletion_reason: data.reason, previous_status: room.status,
+            deletion_reason: data.reason, previous_status: room.pre_deletion_status || room.status,
             previous_visibility: room.visibility || "public",
-            super_admin_deletion: ["host", "admin"].includes(String(context.user.role || "").toLowerCase()),
+            super_admin_deletion: context.user.role === "GLOBAL_SUPER_ADMIN",
         };
-        // Notify every connected room client before removing its room record.
-        // The room hook treats room-updated as a signal to refetch authoritative state.
-        await publishRoomUpdate(room.room_code, { type: "room-updated", deleted: true, reason: "super_admin_deletion" }).catch(() => {});
+        // Persist a closed state before broadcasting so every concurrent bid is rejected.
+        if (context.user.role === "GLOBAL_SUPER_ADMIN" && room.deletion_status !== "pending") {
+            await db.entities.AuctionRoom.update(room.id, {
+                // CANCELLED is non-biddable but remains visible in the admin list if
+                // delivery fails, allowing the administrator to retry cleanup.
+                status: "CANCELLED", deletion_status: "pending", pre_deletion_status: room.status,
+                deleted_by_role: context.user.role, deleted_at: audit.deleted_at, deleted_by: context.user.id,
+            });
+        }
+        // The existing per-room Durable Object stops its alarm, notifies and closes all sockets.
+        const isGlobalTermination = context.user.role === "GLOBAL_SUPER_ADMIN";
+        try {
+            await publishRoomUpdate(room.room_code, {
+                type: isGlobalTermination ? "auction-terminated" : "room-deleted",
+                deleted: true,
+                reason: isGlobalTermination ? "super_admin_deletion" : "creator_deletion",
+                message: isGlobalTermination
+                    ? "This auction has been terminated by the Global Super Admin."
+                    : "This auction has been deleted by its creator.",
+            });
+        } catch (error) {
+            throw Object.assign(new Error("Auction is closed to new bids, but participant notification failed. Retry deletion to complete cleanup."), { status: 503, cause: error });
+        }
         // Audit is retained separately; all auction-scoped operational records are deleted atomically.
         await permanentlyDeleteCompletedAuction(room.id, audit);
         return { ok: true, auctionId: room.id, deletedAt: audit.deleted_at };
@@ -1810,8 +1850,8 @@ export const deleteAuction = createServerFn({ method: "POST" })
 export const getOperationalMetrics = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (!["host", "admin"].includes(context.user.role)) {
-            throw Object.assign(new Error("Host access required"), { status: 403, code: "FORBIDDEN" });
+        if (!["admin", "GLOBAL_SUPER_ADMIN"].includes(context.user.role)) {
+            throw Object.assign(new Error("Administrator access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
         const started = Date.now();
@@ -1856,29 +1896,50 @@ export const getOperationalMetrics = createServerFn({ method: "POST" })
 export const listAllAuctionsForHost = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (!["host", "admin"].includes(context.user.role)) {
-            throw Object.assign(new Error("Host access required"), { status: 403, code: "FORBIDDEN" });
+        if (context.user.role !== "GLOBAL_SUPER_ADMIN") {
+            throw Object.assign(new Error("Global Super Admin access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
         // Read the complete room collection, independent of visibility or status.
-        const page = await db.entities.AuctionRoom.list({ sort: "-created_date", limit: 10000 });
-        const rooms = (page.items || page)
-            .filter((room) => room.deletion_status !== "deleted" && room.status !== "DELETED")
-            .map((room) => ({
-                ...room,
-                visibility: room.visibility === "private" ? "private" : "public",
-                creator_id: room.created_by || room.host_user_id || "",
-                canDelete: true,
-            }));
+        const allRows = [];
+        for (let offset = 0; ; offset += 10000) {
+            const page = await db.entities.AuctionRoom.list({ sort: "-created_date", limit: 10000, offset });
+            const batch = page.items || page;
+            allRows.push(...batch);
+            if (batch.length < 10000) break;
+        }
+        const deletionAuditCount = await db.entities.AuctionDeletionAudit.count({});
+        const rooms = allRows.filter((room) => room.deletion_status !== "deleted" && room.status !== "DELETED");
+        const roomIds = rooms.map((room) => room.id);
+        const participants = [];
+        // Chunk room IDs to stay below SQLite/D1 bind-variable limits on large installations.
+        for (let i = 0; i < roomIds.length; i += 100) {
+            const participantPage = await db.entities.AuctionParticipant.filter({ room_id: { $in: roomIds.slice(i, i + 100) } }, { limit: 10000 });
+            participants.push(...(participantPage.items || participantPage));
+        }
+        const enriched = rooms.map((room) => ({
+            ...room,
+            visibility: room.visibility === "private" ? "private" : "public",
+            creator_id: room.created_by || room.host_user_id || "",
+            canDelete: true,
+            participant_count: participants.filter((participant) => participant.room_id === room.id && !participant.is_spectator && participant.participant_role !== "spectator").length,
+            spectator_count: participants.filter((participant) => participant.room_id === room.id && (participant.is_spectator || participant.participant_role === "spectator")).length,
+        }));
+        const status = (room) => String(room.status || "").toUpperCase();
         return {
             ok: true,
-            rooms,
+            rooms: enriched,
             counts: {
-                total: rooms.length,
-                public: rooms.filter((room) => room.visibility === "public").length,
-                private: rooms.filter((room) => room.visibility === "private").length,
-                active: rooms.filter((room) => ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status)).length,
-                completed: rooms.filter((room) => ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status)).length,
+                users: await countRegisteredUsers(),
+                total: enriched.length + deletionAuditCount,
+                public: enriched.filter((room) => room.visibility === "public").length,
+                private: enriched.filter((room) => room.visibility === "private").length,
+                live: enriched.filter((room) => status(room) === "AUCTION_LIVE").length,
+                active: enriched.filter((room) => ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(status(room))).length,
+                completed: enriched.filter((room) => ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(status(room))).length,
+                scheduled: enriched.filter((room) => ["SCHEDULED", "UPCOMING"].includes(status(room))).length,
+                cancelled: enriched.filter((room) => status(room) === "CANCELLED").length,
+                paused: enriched.filter((room) => status(room) === "AUCTION_PAUSED").length,
             },
         };
     });
@@ -1886,8 +1947,8 @@ export const listAllAuctionsForHost = createServerFn({ method: "POST" })
 export const getAuctionDeletionHistory = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .handler(async ({ context }) => {
-        if (!["host", "admin"].includes(context.user.role)) {
-            throw Object.assign(new Error("Host access required"), { status: 403, code: "FORBIDDEN" });
+        if (context.user.role !== "GLOBAL_SUPER_ADMIN") {
+            throw Object.assign(new Error("Global Super Admin access required"), { status: 403, code: "FORBIDDEN" });
         }
         const db = context.getDB().asServiceRole;
         const page = await db.entities.AuctionDeletionAudit.list({ sort: "-created_date", limit: 500 });
@@ -2015,7 +2076,7 @@ export const browseRooms = createServerFn({ method: "POST" })
                     ...r,
                     joined: participants.filter((p) => p.room_id === r.id).length,
                     isMine: participants.some((p) => p.room_id === r.id && p.user_id === user.id),
-                        canDelete: ["host", "admin"].includes(user.role) || (r.created_by || r.host_user_id) === user.id,
+                        canDelete: user.role === "GLOBAL_SUPER_ADMIN" || (r.created_by || r.host_user_id) === user.id,
                 })),
             };
         }

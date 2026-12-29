@@ -93,6 +93,6 @@ export function canDeleteCompletedAuction(room, user) {
 /** Super administrators can delete any room; creators retain completed-only deletion. */
 export function canDeleteAuction(room, user) {
     if (!room || !user?.id) return false;
-    if (["host", "admin"].includes(String(user.role || "").toLowerCase())) return true;
+    if (String(user.role || "").toUpperCase() === "GLOBAL_SUPER_ADMIN") return true;
     return canDeleteCompletedAuction(room, user);
 }

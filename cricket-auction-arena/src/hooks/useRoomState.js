@@ -98,6 +98,11 @@ export function useRoomState(code) {
                 let message;
                 try { message = JSON.parse(event.data); } catch { return; }
                 if (message.type === "pong") { clearTimeout(pongTimer); return; }
+                if (message.type === "auction-terminated" || message.type === "room-deleted") {
+                    setError(message.message || "This auction is no longer available.");
+                    try { socket.close(4001, "Auction no longer available"); } catch { /* already closed */ }
+                    return;
+                }
                 if (message.serverNow) {
                     offsetRef.current = Number(message.serverNow) - Date.now();
                     setServerOffset(offsetRef.current);

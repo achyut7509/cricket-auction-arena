@@ -27,11 +27,9 @@ function AdminOverview() {
     const [metrics, setMetrics] = useState(null);
 
     const refresh = async () => {
-        const [players, rooms] = await Promise.all([
-            localClient.entities.PlayerMaster.count({}),
-            localClient.entities.AuctionRoom.count({}),
-        ]);
-        setCounts({ players, rooms });
+        const players = await localClient.entities.PlayerMaster.count({});
+        // Global room totals are intentionally available only on the Super Admin dashboard.
+        setCounts({ players, rooms: "Restricted" });
     };
 
     useEffect(() => {
@@ -79,7 +77,7 @@ function AdminOverview() {
 
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 <StatTile label="Players" value={counts?.players ?? "—"} icon={Users} />
-                <StatTile label="Rooms" value={counts?.rooms ?? "—"} icon={Gavel} />
+                <StatTile label="Global auctions" value={counts?.rooms ?? "—"} hint="Super Admin only" icon={Gavel} />
                 <StatTile label="Player database" value="Central" hint="Host-managed" icon={Database} />
             </div>
 

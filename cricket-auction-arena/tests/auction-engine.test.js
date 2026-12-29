@@ -85,7 +85,7 @@ test("Super Admin can delete any public/private room in any lifecycle state", ()
     for (const status of ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD", "AUCTION_COMPLETED", "CANCELLED"]) {
         for (const visibility of ["public", "private"]) {
             const room = { created_by: "another-user", status, visibility };
-            assert.equal(canDeleteAuction(room, { id: "super-admin", role: "host" }), true);
+            assert.equal(canDeleteAuction(room, { id: "super-admin", role: "GLOBAL_SUPER_ADMIN" }), true);
         }
     }
 });
@@ -94,4 +94,11 @@ test("ordinary users cannot delete another creator's room or active rooms", () =
     assert.equal(canDeleteAuction({ created_by: "other", status: "AUCTION_COMPLETED" }, { id: "user-1", role: "user" }), false);
     assert.equal(canDeleteAuction({ created_by: "user-1", status: "AUCTION_LIVE" }, { id: "user-1", role: "user" }), false);
     assert.equal(canDeleteAuction({ created_by: "user-1", status: "AUCTION_COMPLETED" }, { id: "user-1", role: "user" }), true);
+});
+
+test("legacy host and platform admin roles do not receive global deletion privileges", () => {
+    const room = { created_by: "someone-else", status: "AUCTION_LIVE", visibility: "private" };
+    assert.equal(canDeleteAuction(room, { id: "legacy-host", role: "host" }), false);
+    assert.equal(canDeleteAuction(room, { id: "platform-admin", role: "admin" }), false);
+    assert.equal(canDeleteAuction(room, { id: "global", role: "GLOBAL_SUPER_ADMIN" }), true);
 });

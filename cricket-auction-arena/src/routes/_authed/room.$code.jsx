@@ -71,7 +71,7 @@ function RoomPageContent() {
     const [busy, setBusy] = useState("");
 
     useEffect(() => {
-        if (!error || (!error.toLowerCase().includes("deleted") && !error.toLowerCase().includes("removed"))) return;
+        if (!error || (!error.toLowerCase().includes("deleted") && !error.toLowerCase().includes("removed") && !error.toLowerCase().includes("terminated"))) return;
         toast.error(error);
         const timer = setTimeout(() => navigate({ to: "/dashboard", replace: true }), 2500);
         return () => clearTimeout(timer);
