@@ -31,11 +31,12 @@ test("maximum squad slots and remaining purse are exposed for second-round eligi
 
 test("unsold round persists round identity and second-round sold counters", async () => {
     const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
-    assert.match(source, /auction_round: 2/);
+    assert.match(source, /const nextRound = currentRound \+ 1/);
+    assert.match(source, /auction_round: nextRound/);
     assert.match(source, /first_round_sold_count/);
     assert.match(source, /second_round_sold_count/);
     assert.match(source, /unsold_round_total/);
-    assert.match(source, /status: "available",\s*auction_round: 2/);
+    assert.match(source, /status: "available",\s*auction_round: nextRound/);
 });
 
 test("second-round player nomination rejects sold and already nominated players", async () => {
@@ -73,4 +74,17 @@ test("completion policy requires active lots and remaining players to be resolve
 
 test("completion policy finishes the active round queue before offering the unsold round", () => {
     assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 1 }], unsoldCount: 3, unprocessedCount: 2 }).action, "continue_auction");
+});
+
+
+test("unsold rounds can repeat and only carry forward unsold players from the immediately prior round", async () => {
+    const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
+    const start = source.indexOf("async function reactivateUnsoldPlayers(");
+    const end = source.indexOf("\nasync function openLot(", start);
+    const handler = source.slice(start, end);
+    assert.match(handler, /const nextRound = currentRound \+ 1/);
+    assert.match(handler, /Number\(player\.auction_round \|\| 1\) === currentRound/);
+    assert.match(handler, /!player\.sold_to && !player\.winning_participant_id/);
+    assert.doesNotMatch(handler, /if \(room\.unsold_round_started\)/);
+    assert.match(handler, /unsold_round_history: nextHistory/);
 });

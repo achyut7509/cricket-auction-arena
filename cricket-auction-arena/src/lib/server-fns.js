@@ -136,7 +136,8 @@ async function nextAvailableLot(db, room, excludeKey) {
 }
 
 async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shouldBroadcast = true) {
-    if (room.unsold_round_started) return { ok: false, reason: "already_started" };
+    const currentRound = Math.max(1, Number(room.auction_round || 1));
+    const nextRound = currentRound + 1;
     const availablePage = await db.entities.AuctionPlayerPool.filter(
         { room_id: room.id, status: "available" }, { limit: 1 },
     );
@@ -145,26 +146,39 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
         { room_id: room.id, status: "unsold" },
         { sort: "nomination_order", limit: 5000 },
     );
-    const unsold = page.items || page;
+    // A player can enter a later round only if it was unsold in the immediately
+    // preceding round. Sold, skipped, or previously assigned players never return.
+    const unsold = (page.items || page).filter((player) =>
+        player.status === "unsold" && Number(player.auction_round || 1) === currentRound
+        && !player.sold_to && !player.winning_participant_id,
+    );
     if (!unsold.length) return { ok: false, reason: "none" };
-    // Claim round two with the room's compare-and-swap sequence before changing
-    // pool rows. Concurrent host clicks/automatic settlement can start it only once.
+    const history = Array.isArray(room.unsold_round_history) ? room.unsold_round_history : [];
+    const nextHistory = [
+        ...history.filter((entry) => Number(entry.round) !== currentRound),
+        { round: currentRound, eligible: unsold.length, completed_at: Date.now() },
+    ];
+    // Claim the next round with room CAS so concurrent host clicks/settlement
+    // cannot activate the same pool twice.
     const claimed = await casRoom(db, room, {
         unsold_round_started: true,
-        auction_round: 2,
-        first_round_sold_count: Number(room.sold_count || 0),
-        second_round_sold_count: 0,
+        auction_round: nextRound,
+        first_round_sold_count: Number(room.first_round_sold_count ?? room.sold_count ?? 0),
+        second_round_sold_count: Number(room.second_round_sold_count || 0),
         unsold_round_total: unsold.length,
         unsold_count: 0,
         unsold_round_started_at: Date.now(),
+        unsold_round_history: nextHistory,
+        round_sold_counts: { ...(room.round_sold_counts || {}), [String(currentRound)]: Number(room.round_sold_counts?.[String(currentRound)] || 0) },
     });
     if (!claimed) return { ok: false, reason: "already_started" };
     const updates = unsold.map((player, index) => ({
         id: player.id,
         status: "available",
-        auction_round: 2,
+        auction_round: nextRound,
         nomination_order: index + 1,
         queue_status: "queued",
+        unsold_reason: player.unsold_reason || `Unsold in round ${currentRound}`,
     }));
     for (let i = 0; i < updates.length; i += 100) {
         await db.entities.AuctionPlayerPool.bulkUpdate(updates.slice(i, i + 100));
@@ -172,8 +186,9 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
     const fresh = await db.entities.AuctionRoom.get(room.id);
     const first = await nextAvailableLot(db, fresh, "");
     if (first) await openLot(db, fresh, first, shouldBroadcast);
-    await logEvent(db, room.id, "unsold_round_started", `Second-chance auction started with ${unsold.length} unsold players`, actorName);
-    return { ok: true, count: unsold.length };
+    await logEvent(db, room.id, "unsold_round_started", `Unsold round ${nextRound} started with ${unsold.length} eligible players`, actorName);
+    if (shouldBroadcast) await publishRoomUpdate(room.room_code, { type: "unsold_round_started", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
+    return { ok: true, count: unsold.length, round: nextRound };
 }
 
 async function openLot(db, room, player, shouldBroadcast = true) {
@@ -925,7 +940,7 @@ export const skipOrUnsoldPlayer = createServerFn({ method: "POST" })
             const next = await nextAvailableLot(db, fresh, room.current_lot_key);
             if (next) {
                 await openLot(db, fresh, next);
-            } else if (!fresh.unsold_round_started && Number(fresh.unsold_count || 0) > 0) {
+            } else if (Number(fresh.unsold_count || 0) > 0) {
                 const participantsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
                 const stillBuying = (participantsPage.items || participantsPage).some((participant) =>
                     !participant.is_spectator && participant.participant_role !== "spectator"
@@ -1270,7 +1285,10 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
                 last_sold_key: playerKey, last_sold_name: room.current_lot_name,
                 last_sold_price: price, last_sold_to: winner.team_name,
                 sold_count: (room.sold_count || 0) + 1,
-                ...(room.unsold_round_started ? { second_round_sold_count: Number(room.second_round_sold_count || 0) + 1 } : {}),
+                ...(room.auction_round > 1 ? {
+                    second_round_sold_count: Number(room.second_round_sold_count || 0) + (Number(room.auction_round) === 2 ? 1 : 0),
+                    round_sold_counts: { ...(room.round_sold_counts || {}), [String(room.auction_round)]: Number(room.round_sold_counts?.[String(room.auction_round)] || 0) + 1 },
+                } : { round_sold_counts: { ...(room.round_sold_counts || {}), "1": Number(room.round_sold_counts?.["1"] || 0) + 1 } }),
             });
             await logEvent(db, room.id, "player_sold", `${room.current_lot_name} sold to ${winner.team_name} for ${price}`, winner.team_name);
         } else {
@@ -1308,7 +1326,7 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
                 const next = await nextAvailableLot(db, settled, playerKey);
                 if (next) {
                     await openLot(db, settled, next, shouldBroadcast);
-                } else if (!settled.unsold_round_started && Number(settled.unsold_count || 0) > 0) {
+                } else if (Number(settled.unsold_count || 0) > 0) {
                     await reactivateUnsoldPlayers(db, settled, actorName, shouldBroadcast);
                 }
             }
@@ -1372,7 +1390,7 @@ export const startUnsoldRound = createServerFn({ method: "POST" })
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
         if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can start the unsold round." };
-        if (!["AUCTION_LIVE", "AUCTION_PAUSED"].includes(room.status)) return { ok: false, error: "The initial auction must be live or paused before starting the unsold round." };
+        if (!["AUCTION_LIVE", "AUCTION_PAUSED"].includes(room.status)) return { ok: false, error: "The auction must be live or paused before starting another unsold round." };
         if (["live", "sealed", "settling"].includes(room.current_lot_status)) return { ok: false, error: "Close or settle the current player before starting the unsold round." };
         const participantPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
         const minimumSquad = Number(room.min_squad_size || room.squad_size || 0);
@@ -1385,7 +1403,7 @@ export const startUnsoldRound = createServerFn({ method: "POST" })
         if (!stillBuying) return { ok: false, error: "All bidder squads are full or cannot afford the configured minimum player price." };
         const result = await reactivateUnsoldPlayers(db, room, context.user.full_name || "Host");
         if (!result.ok) {
-            if (result.reason === "already_started") return { ok: false, error: "The unsold round has already been used." };
+            if (result.reason === "already_started") return { ok: false, error: "The auction state changed. Refresh before starting another unsold round." };
             if (result.reason === "available_remaining") return { ok: false, error: "Auction all remaining available players before starting the unsold round." };
             return { ok: false, error: "There are no unsold players to auction." };
         }

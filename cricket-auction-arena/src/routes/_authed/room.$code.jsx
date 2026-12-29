@@ -371,7 +371,7 @@ function AuctionView({
                 </div>
             </div>
 
-            {isHost ? <UnsoldRoundPanel room={room} participants={participants} analyticsData={analyticsData} poolStats={poolStats} onNominate={onNominate} onFinalize={onFinalize} busy={busy} /> : null}
+            {isHost ? <UnsoldRoundPanel room={room} participants={participants} analyticsData={analyticsData} poolStats={poolStats} onNominate={onNominate} onStartUnsold={onStartUnsold} onFinalize={onFinalize} busy={busy} /> : null}
 
             <div className="grid gap-3 lg:grid-cols-2">
                 <SectionCard title="Auction log" bodyClassName="p-2">
@@ -405,30 +405,33 @@ function MiniStat({ label, value, accent }) {
     );
 }
 
-function UnsoldRoundPanel({ room, participants, analyticsData, poolStats, onNominate, onFinalize, busy }) {
+function UnsoldRoundPanel({ room, participants, analyticsData, poolStats, onNominate, onStartUnsold, onFinalize, busy }) {
     const teamSquads = analyticsData?.teamSquads || [];
     const playerPool = analyticsData?.playerPool || [];
     const teams = (participants || []).filter((participant) => !participant.is_spectator && participant.participant_role !== "spectator");
     const minimum = Number(room.min_squad_size || room.squad_size || 0);
     const maximum = Number(room.max_squad_size || room.squad_size || 0);
     const unsold = playerPool.filter((player) => player.status === "unsold");
-    const secondRoundPlayers = playerPool.filter((player) => Number(player.auction_round || 1) === 2);
-    const secondRoundSold = Number(room.second_round_sold_count || secondRoundPlayers.filter((player) => player.status === "sold").length);
+    const currentRound = Math.max(1, Number(room.auction_round || 1));
+    const currentRoundPlayers = playerPool.filter((player) => Number(player.auction_round || 1) === currentRound);
+    const currentRoundSold = Number(room.round_sold_counts?.[String(currentRound)] ?? currentRoundPlayers.filter((player) => player.status === "sold").length);
     const firstRoundSold = Number(room.unsold_round_started ? room.first_round_sold_count || 0 : room.sold_count || 0);
-    const secondRoundRemaining = secondRoundPlayers.filter((player) => !["sold", "skipped"].includes(player.status));
+    const currentRoundRemaining = currentRoundPlayers.filter((player) => !["sold", "skipped"].includes(player.status));
+    const currentRoundPending = currentRoundPlayers.filter((player) => ["available", "nominated"].includes(player.status));
+    const currentRoundUnsold = currentRoundPlayers.filter((player) => player.status === "unsold");
     const teamRows = teams.map((team) => {
         const squad = teamSquads.find((entry) => entry.participant_id === team.id)?.players || [];
         return { team, count: squad.length, missing: Math.max(0, minimum - squad.length), slots: Math.max(0, maximum - squad.length) };
     });
     const incomplete = teamRows.filter((row) => row.missing > 0);
     return (
-        <SectionCard title="Unsold players & squad completion" subtitle={room.unsold_round_started ? "Second-round auction · live status" : "First-round pool review and second-round readiness"}>
+        <SectionCard title="Unsold players & squad completion" subtitle={currentRound > 1 ? `Unsold round ${currentRound} · live status` : "Main auction pool review and unsold-round readiness"}>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
                 <MiniStat label="Registered players" value={poolStats?.total ?? playerPool.length} />
                 <MiniStat label="First-round sold" value={firstRoundSold} />
                 <MiniStat label="First-round unsold" value={room.unsold_round_started ? room.unsold_round_total || 0 : poolStats?.unsold ?? unsold.length} />
-                <MiniStat label="Second-round sold" value={secondRoundSold} />
-                <MiniStat label="Round 2 remaining" value={secondRoundRemaining.length} />
+                <MiniStat label={`Round ${currentRound} sold`} value={currentRoundSold} />
+                <MiniStat label={`Round ${currentRound} remaining`} value={currentRoundRemaining.length} />
             </div>
             <div className="mt-3 overflow-x-auto rounded-lg border border-border/60">
                 <table className="w-full min-w-[620px] text-left text-[11px]">
@@ -437,10 +440,11 @@ function UnsoldRoundPanel({ room, participants, analyticsData, poolStats, onNomi
                 </table>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
-                {room.unsold_round_started ? <span className="rounded-md bg-primary/10 px-2 py-1 text-[10px] font-semibold text-primary">Round 2 active</span> : <span className="rounded-md bg-secondary px-2 py-1 text-[10px] font-semibold text-muted-foreground">Round 1</span>}
-                <span className="text-[10.5px] text-muted-foreground">{incomplete.length} teams pending minimum squad · {(room.unsold_round_started ? secondRoundRemaining.length : unsold.length)} players available for second-chance auction</span>
-                {(room.unsold_round_started ? secondRoundPlayers.filter((player) => !["sold", "skipped"].includes(player.status)) : unsold).length ? <div className="mt-2 grid w-full gap-1 sm:grid-cols-2 lg:grid-cols-3">{(room.unsold_round_started ? secondRoundPlayers.filter((player) => !["sold", "skipped"].includes(player.status)) : unsold).map((player) => <div key={player.id} className="flex items-center justify-between gap-2 rounded border border-destructive/30 px-2 py-1.5"><span className="min-w-0 truncate text-[10px] text-destructive">{player.full_name} · {player.status === "nominated" ? "Currently bidding" : player.status === "available" ? "Available" : "Unsold"}</span>{room.unsold_round_started && ["unsold", "available"].includes(player.status) ? <Button size="sm" variant="outline" disabled={!!busy || room.status !== "AUCTION_LIVE" || ["live", "sealed", "settling"].includes(room.current_lot_status)} onClick={() => onNominate(player.player_key)}>Re-auction</Button> : null}</div>)}</div> : null}
-                {room.unsold_round_started && incomplete.length ? <Button size="sm" variant="outline" className="ml-auto" disabled={!!busy} onClick={() => { if (confirm("The second round is over for now. Check squad completion before ending the auction.")) onFinalize(); }}>End unsold auction</Button> : null}
+                {currentRound > 1 ? <span className="rounded-md bg-primary/10 px-2 py-1 text-[10px] font-semibold text-primary">Unsold round {currentRound}</span> : <span className="rounded-md bg-secondary px-2 py-1 text-[10px] font-semibold text-muted-foreground">Main auction</span>}
+                <span className="text-[10.5px] text-muted-foreground">{incomplete.length} teams pending minimum squad · {(currentRound > 1 ? currentRoundRemaining.length : unsold.length)} players remaining in this round</span>
+                {(currentRound > 1 ? currentRoundRemaining : unsold).length ? <div className="mt-2 grid w-full gap-1 sm:grid-cols-2 lg:grid-cols-3">{(currentRound > 1 ? currentRoundRemaining : unsold).map((player) => <div key={player.id} className="flex items-center justify-between gap-2 rounded border border-destructive/30 px-2 py-1.5"><span className="min-w-0 truncate text-[10px] text-destructive">{player.full_name} · {player.status === "nominated" ? "Currently bidding" : player.status === "available" ? "Available" : "Unsold"}</span>{currentRound > 1 && ["unsold", "available"].includes(player.status) ? <Button size="sm" variant="outline" disabled={!!busy || room.status !== "AUCTION_LIVE" || ["live", "sealed", "settling"].includes(room.current_lot_status)} onClick={() => onNominate(player.player_key)}>Re-auction</Button> : null}</div>)}</div> : null}
+                {currentRound > 1 && currentRoundPending.length === 0 && currentRoundUnsold.length > 0 ? <Button size="sm" variant="outline" disabled={!!busy || room.status !== "AUCTION_LIVE" || ["live", "sealed", "settling"].includes(room.current_lot_status)} onClick={() => { if (confirm(`Start unsold round ${currentRound + 1} for ${currentRoundUnsold.length} remaining players?`)) onStartUnsold(); }}>Start unsold round {currentRound + 1}</Button> : null}
+                {currentRound > 1 && incomplete.length ? <Button size="sm" variant="outline" className="ml-auto" disabled={!!busy} onClick={() => { if (confirm("End the auction now? Existing transactions and unsold records will be preserved.")) onFinalize(); }}>End unsold auction</Button> : null}
             </div>
         </SectionCard>
     );
