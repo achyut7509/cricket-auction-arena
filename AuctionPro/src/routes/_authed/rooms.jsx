@@ -153,7 +153,7 @@ function RoomCard({ room, tab, canDelete, onDelete }) {
                 <div className="flex gap-1.5">
                     {canDelete ? (
                         <Button size="sm" variant="outline" className="gap-1 text-destructive" onClick={onDelete}>
-                            <Trash2 className="h-3.5 w-3.5" /> Delete
+                            <Trash2 className="h-3.5 w-3.5" /> {room.status === "AUCTION_LIVE" || room.status === "AUCTION_PAUSED" || room.status === "WAITING" || room.status === "READY" ? "Delete room" : "Delete"}
                         </Button>
                     ) : null}
                     <Button asChild size="sm" variant={tab === "public" ? "default" : "outline"} className="gap-1">

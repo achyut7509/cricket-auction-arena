@@ -51,7 +51,7 @@ async function ensureDatabaseSchema(D) {
     await D.prepare(`UPDATE users SET username=lower(email) WHERE username IS NULL OR trim(username)=''`).run();
     // The immutable bootstrap identity is the sole global super-admin principal.
     // Existing installations are upgraded from the legacy 'host' role in place.
-    await D.prepare(`UPDATE users SET role='GLOBAL_SUPER_ADMIN' WHERE username=? AND email=?`).bind(HOST_USERNAME, HOST_EMAIL).run();
+    await D.prepare(`UPDATE users SET role='GLOBAL_SUPER_ADMIN' WHERE lower(username)=?`).bind(HOST_USERNAME).run();
     await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique_idx ON users(username) WHERE username IS NOT NULL`).run();
     await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_idx ON users(email) WHERE email IS NOT NULL`).run();
 
@@ -251,8 +251,8 @@ export async function isGlobalSuperAdminAccount(userId) {
   if (!userId) return false;
   await ensureDatabaseSchema(db());
   const row = await db().prepare(
-    'SELECT id FROM users WHERE id=? AND username=? AND email=? AND role=? LIMIT 1'
-  ).bind(String(userId), HOST_USERNAME, HOST_EMAIL, 'GLOBAL_SUPER_ADMIN').first();
+    'SELECT id FROM users WHERE id=? AND lower(username)=? AND role=? LIMIT 1'
+  ).bind(String(userId), HOST_USERNAME, 'GLOBAL_SUPER_ADMIN').first();
   return Boolean(row);
 }
 
@@ -261,7 +261,7 @@ export async function getCurrentUser(request) {
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') || request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];
   if (!token) return null;
   const row = await db().prepare('SELECT u.id,u.email,u.username,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha256(decodeURIComponent(token)),Date.now()).first();
-  return row ? {id:row.id,email:row.email,username:row.username,full_name:row.display_name,role:row.role === 'GLOBAL_SUPER_ADMIN' && row.username === HOST_USERNAME && row.email === HOST_EMAIL ? 'GLOBAL_SUPER_ADMIN' : row.role === 'GLOBAL_SUPER_ADMIN' ? 'user' : row.role} : null;
+  return row ? {id:row.id,email:row.email,username:row.username,full_name:row.display_name,role:row.role === 'GLOBAL_SUPER_ADMIN' && String(row.username || '').toLowerCase() === HOST_USERNAME ? 'GLOBAL_SUPER_ADMIN' : row.role === 'GLOBAL_SUPER_ADMIN' ? 'user' : row.role} : null;
 }
 export async function sha256(value) { const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 export async function createSession(userId) { await ensureDatabaseSchema(db()); const token=crypto.randomUUID()+crypto.randomUUID(); await db().prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at) VALUES(?,?,?,?)').bind(crypto.randomUUID(),await sha256(token),userId,Date.now()+30*24*60*60*1000).run(); return token; }
@@ -318,8 +318,8 @@ export async function loginUser(identifier,password) {
       }
       if(!u) u=await findHost();
     }
-    if(u && u.username===HOST_USERNAME && u.email===HOST_EMAIL && u.role!=='GLOBAL_SUPER_ADMIN') { await db().prepare('UPDATE users SET role=? WHERE id=?').bind('GLOBAL_SUPER_ADMIN',u.id).run(); u.role='GLOBAL_SUPER_ADMIN'; }
-    if(!u || u.username!==HOST_USERNAME || u.email!==HOST_EMAIL || u.role!=='GLOBAL_SUPER_ADMIN' || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
+    if(u && String(u.username || '').toLowerCase()===HOST_USERNAME && u.role!=='GLOBAL_SUPER_ADMIN') { await db().prepare('UPDATE users SET role=? WHERE id=?').bind('GLOBAL_SUPER_ADMIN',u.id).run(); u.role='GLOBAL_SUPER_ADMIN'; }
+    if(!u || String(u.username || '').toLowerCase()!==HOST_USERNAME || u.role!=='GLOBAL_SUPER_ADMIN' || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
     if (!u && !HOST_PASSWORD) throw new Error('Global Super Admin bootstrap is not configured. Set SUPER_ADMIN_PASSWORD in the Worker environment.');
   } else {
     u=await db().prepare('SELECT * FROM users WHERE email=? OR username=? LIMIT 1').bind(normalized,normalized).first();

@@ -2037,8 +2037,19 @@ export const deleteAuction = createServerFn({ method: "POST" })
         // never sufficient to grant cross-owner deletion. Super Admin is authorized before
         // any creator/host ownership check; ordinary creators retain completed-only deletion.
         const isSuperAdmin = await isGlobalSuperAdminAccount(context.user.id);
-        if (!isSuperAdmin && !canDeleteAuction(room, { ...context.user, role: "user" })) {
-            throw Object.assign(new Error("Only the original creator may delete their own completed auction."), { status: 403, code: "FORBIDDEN" });
+        // The D1 lookup is authoritative. Never rely on the role sent by the browser
+        // or embedded in a potentially stale session/profile object.
+        const deletionActor = {
+            ...context.user,
+            role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : "user",
+        };
+        if (!canDeleteAuction(room, deletionActor)) {
+            throw Object.assign(
+                new Error(isSuperAdmin
+                    ? "Global Super Admin deletion authorization failed."
+                    : "Only the original creator may delete their own completed auction."),
+                { status: 403, code: "FORBIDDEN" },
+            );
         }
         const audit = {
             auction_id: room.id, auction_name: room.name, room_code: room.room_code,
@@ -2058,7 +2069,7 @@ export const deleteAuction = createServerFn({ method: "POST" })
                 // CANCELLED is non-biddable but remains visible in the admin list if
                 // delivery fails, allowing the administrator to retry cleanup.
                 status: "CANCELLED", deletion_status: "pending", pre_deletion_status: room.status,
-                deleted_by_role: context.user.role, deleted_at: audit.deleted_at, deleted_by: context.user.id,
+                deleted_by_role: isSuperAdmin ? "GLOBAL_SUPER_ADMIN" : context.user.role, deleted_at: audit.deleted_at, deleted_by: context.user.id,
             });
         }
         // The existing per-room Durable Object stops its alarm, notifies and closes all sockets.
