@@ -2,8 +2,8 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
-import { publishRoomUpdate } from "@/lib/db.server";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid } from "@/lib/auction-calculations";
+import { publishRoomUpdate, permanentlyDeleteCompletedAuction } from "@/lib/db.server";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, canDeleteCompletedAuction } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
 const DEFAULTS = {
@@ -1521,7 +1521,7 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
         const teamB = teams.find((t) => t.id === data.teamBId);
         if (!teamA || !teamB) return { ok: false, error: "Team not found." };
 
-        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 200 });
+        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 2000 });
         const allSquad = squadPage.items || squadPage;
         const squadA = allSquad.filter((s) => s.participant_id === teamA.id);
         const squadB = allSquad.filter((s) => s.participant_id === teamB.id);
@@ -1530,7 +1530,7 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
             return { ok: false, error: `Both teams need at least ${minimumSquad} players.` };
         }
 
-        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 400 });
+        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 5000 });
         const pool = {};
         (poolPage.items || poolPage).forEach((p) => { pool[p.player_key] = p; });
         const { simulateMatch } = await import("@/lib/match-sim.server");
@@ -1660,13 +1660,13 @@ export const getRoomResults = createServerFn({ method: "POST" })
         if (!room) return { ok: false, error: "Room not found." };
         if (room.status === "DELETED" || room.deletion_status === "deleted") return { ok: false, error: "This auction has been deleted." };
         const me = await myParticipant(db, room, context.user.id);
-        if (!me && room.host_user_id !== context.user.id && context.user.role !== "admin") {
+        if (!me && room.host_user_id !== context.user.id && room.created_by !== context.user.id && context.user.role !== "admin") {
             return { ok: false, error: "You are not in this room." };
         }
         const teamsPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { sort: "joined_at", limit: 20 });
-        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 200 });
-        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 400 });
-        const bidPage = await db.entities.AuctionBid.filter({ room_id: room.id }, { sort: "-created_date", limit: 500 });
+        const squadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 2000 });
+        const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 5000 });
+        const bidPage = await db.entities.AuctionBid.filter({ room_id: room.id }, { sort: "-created_date", limit: 10000 });
         const resultPage = await db.entities.AuctionResult.filter({ room_id: room.id }, { limit: 1 });
         return {
             ok: true,
@@ -1723,77 +1723,31 @@ export const cancelRoom = createServerFn({ method: "POST" })
 
 export const deleteAuction = createServerFn({ method: "POST" })
     .middleware([requireUser])
-    .validator(z.object({
-        roomCode: z.string().min(4).max(12),
-        reason: z.string().trim().max(500).optional().default(""),
-    }))
+    .validator(z.object({ roomCode: z.string().min(4).max(12), reason: z.string().trim().max(500).optional().default("") }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Auction not found.", status: 404 };
-        if (room.deletion_status === "deleted" || room.status === "DELETED") {
-            return { ok: false, error: "This auction has already been deleted.", status: 409 };
+        // Only the immutable original creator may delete their own completed auction.
+        if (!room.created_by || String(room.created_by) !== String(context.user.id)) {
+            throw Object.assign(new Error("Only the original auction host can delete this auction."), { status: 403, code: "FORBIDDEN" });
         }
-
-        const creatorIds = [room.created_by, room.host_user_id].filter(Boolean).map(String);
-        const isHost = ["host", "admin"].includes(context.user.role);
-        const isCreator = creatorIds.includes(String(context.user.id));
-        if (!isCreator && !isHost) {
-            throw Object.assign(new Error("Forbidden"), { status: 403, code: "FORBIDDEN" });
+        if (!canDeleteCompletedAuction(room, context.user)) {
+            return { ok: false, error: "Only completed auctions can be deleted. Live, paused, and waiting auctions are protected.", status: 409 };
         }
-
-        const previousStatus = room.status;
-        const deletedAt = new Date().toISOString();
-        await db.entities.AuctionRoom.update(room.id, {
-            status: "DELETED",
-            deletion_status: "deleted",
-            deleted_by: context.user.id,
-            deleted_by_username: context.user.email,
-            deleted_by_display_name: context.user.full_name || context.user.email,
-            deleted_by_role: context.user.role,
-            deleted_at: deletedAt,
-            deletion_reason: data.reason,
-            previous_status: previousStatus,
-            current_lot_status: "idle",
-            lot_ends_at: 0,
-            recent_bids: [],
-        });
-
-        await db.entities.AuctionDeletionAudit.create({
-            auction_id: room.id,
-            auction_name: room.name,
-            room_code: room.room_code,
-            original_creator_id: creatorId,
+        const audit = {
+            auction_id: room.id, auction_name: room.name, room_code: room.room_code,
+            original_creator_id: room.created_by,
             original_creator_username: room.created_by_username || room.host_name || "",
             original_creator_display_name: room.created_by_display_name || room.host_name || "",
-            deleted_by: context.user.id,
-            deleted_by_username: context.user.email,
+            deleted_by: context.user.id, deleted_by_username: context.user.email,
             deleted_by_display_name: context.user.full_name || context.user.email,
-            deleting_user_role: context.user.role,
-            deleted_at: deletedAt,
-            deletion_reason: data.reason,
-            previous_status: previousStatus,
-        });
-
-        await logEvent(db, room.id, "auction_deleted",
-            isHost
-                ? `Auction removed by Host: ${room.name}`
-                : `Auction deleted by its creator: ${room.name}`,
-            context.user.full_name || context.user.email);
-
-        const participants = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 30 });
-        for (const participant of participants.items || participants) {
-            await db.entities.AuctionParticipant.update(participant.id, {
-                connection_status: "disconnected",
-                last_seen: Date.now(),
-            });
-        }
-        return {
-            ok: true,
-            auctionId: room.id,
-            deletedByRole: context.user.role,
-            deletedAt,
+            deleting_user_role: context.user.role, deleted_at: new Date().toISOString(),
+            deletion_reason: data.reason, previous_status: room.status,
         };
+        // Audit is retained separately; all auction-scoped operational records are deleted atomically.
+        await permanentlyDeleteCompletedAuction(room.id, audit);
+        return { ok: true, auctionId: room.id, deletedAt: audit.deleted_at };
     });
 
 export const getOperationalMetrics = createServerFn({ method: "POST" })
@@ -1984,7 +1938,7 @@ export const getMyDashboard = createServerFn({ method: "POST" })
 
 export const browseRooms = createServerFn({ method: "POST" })
     .middleware([requireUser])
-    .validator(z.object({ scope: z.enum(["mine", "public", "completed"]).default("public") }))
+    .validator(z.object({ scope: z.enum(["mine", "public", "completed", "hosted"]).default("public") }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const user = context.user;
@@ -2008,26 +1962,33 @@ export const browseRooms = createServerFn({ method: "POST" })
                 })),
             };
         }
-        const minePage = await db.entities.AuctionParticipant.filter({ user_id: user.id }, { limit: 100 });
+        const minePage = await db.entities.AuctionParticipant.filter({ user_id: user.id }, { limit: 500 });
         const mine = minePage.items || minePage;
-        const hostedPage = await db.entities.AuctionRoom.filter({ host_user_id: user.id }, { limit: 100 });
+        const hostedPage = await db.entities.AuctionRoom.filter({ $or: [{ created_by: user.id }, { host_user_id: user.id }] }, { limit: 500 });
         const hosted = hostedPage.items || hostedPage;
-        const roomIds = [...new Set([...mine.map((m) => m.room_id), ...hosted.map((r) => r.id)])];
-        const rooms = (await Promise.all(roomIds.map((id) => db.entities.AuctionRoom.get(id).catch(() => null)))).filter(Boolean);
+        const roomIds = data.scope === "hosted"
+            ? hosted.map((r) => r.id)
+            : [...new Set([...mine.map((m) => m.room_id), ...hosted.map((r) => r.id)])];
+        const rooms = data.scope === "hosted" ? hosted : (await Promise.all(roomIds.map((id) => db.entities.AuctionRoom.get(id).catch(() => null)))).filter(Boolean);
         const byRoom = new Map(mine.map((m) => [m.room_id, m]));
-        const wanted = data.scope === "completed"
-            ? ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"]
-            : ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"];
+        const completed = ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"];
+        const wanted = data.scope === "completed" ? completed : data.scope === "hosted" ? null : ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"];
+        const visible = rooms.filter((r) => (!wanted || wanted.includes(r.status)) && r.deletion_status !== "deleted" && r.status !== "DELETED");
+        const ids = visible.map((r) => r.id);
+        const participants = ids.length ? ((await db.entities.AuctionParticipant.filter({ room_id: { $in: ids } }, { limit: 5000 })).items || []) : [];
+        const pools = ids.length ? ((await db.entities.AuctionPlayerPool.filter({ room_id: { $in: ids } }, { limit: 10000 })).items || []) : [];
+        const squads = ids.length ? ((await db.entities.TeamSquad.filter({ room_id: { $in: ids } }, { limit: 10000 })).items || []) : [];
         return {
             ok: true,
-            rooms: rooms
-                .filter((r) => wanted.includes(r.status))
-                .filter((r) => r.deletion_status !== "deleted" && r.status !== "DELETED")
-                .map((r) => ({
-                    ...r,
-                    me: byRoom.get(r.id) || null,
-                    canDelete: ["host", "admin"].includes(user.role) || (r.created_by || r.host_user_id) === user.id,
-                }))
-                .sort((a, b) => new Date(b.created_date) - new Date(a.created_date)),
+            rooms: visible.map((r) => {
+                const pool = pools.filter((p) => p.room_id === r.id);
+                const teamCount = participants.filter((p) => p.room_id === r.id && !p.is_spectator && p.participant_role !== "spectator").length;
+                return { ...r, me: byRoom.get(r.id) || null, participant_count: teamCount,
+                    sold_count: pool.filter((p) => p.status === "sold").length,
+                    unsold_count: pool.filter((p) => p.status === "unsold").length,
+                    total_expenditure: squads.filter((p) => p.room_id === r.id).reduce((sum, p) => sum + Number(p.purchase_price || 0), 0),
+                    canDelete: String(r.created_by || "") === String(user.id) && completed.includes(r.status),
+                };
+            }).sort((a, b) => new Date(b.created_date) - new Date(a.created_date)),
         };
     });

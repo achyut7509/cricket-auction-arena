@@ -1,3 +1,4 @@
+import { canDeleteCompletedAuction } from "../src/lib/auction-calculations.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -63,4 +64,18 @@ test("maximum bid reserves mandatory minimum slots rather than optional maximum 
         minPlayerPrice: 20,
     });
     assert.equal(maximum, 900);
+});
+
+
+test("only the original creator can delete their completed auction", () => {
+    const room = { created_by: "host-1", status: "AUCTION_COMPLETED" };
+    assert.equal(canDeleteCompletedAuction(room, { id: "host-1", role: "user" }), true);
+    assert.equal(canDeleteCompletedAuction(room, { id: "host-2", role: "host" }), false);
+    assert.equal(canDeleteCompletedAuction(room, { id: "host-2", role: "admin" }), false);
+});
+
+test("live, paused and waiting auctions cannot be deleted by their creator", () => {
+    for (const status of ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"]) {
+        assert.equal(canDeleteCompletedAuction({ created_by: "host-1", status }, { id: "host-1" }), false);
+    }
 });

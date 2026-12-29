@@ -323,3 +323,33 @@ export async function publishRoomUpdate(roomCode, payload = {}) {
   if (!response.ok) throw new Error(`Room broadcast failed (${response.status})`);
   return true;
 }
+
+// Permanently remove one completed auction and every auction-scoped entity in
+// a single D1 batch. Global PlayerMaster and PlayerTournamentStats are omitted.
+export async function permanentlyDeleteCompletedAuction(roomId, audit) {
+  const D = db();
+  const tables = [
+    'entity_auctionbid', 'entity_auctionevent', 'entity_auctionparticipant',
+    'entity_auctionplayerpool', 'entity_auctionplayersnapshot',
+    'entity_auctionpursetransaction', 'entity_auctionresult', 'entity_auctionsetting',
+    'entity_matchdelivery', 'entity_matchplayerperformance', 'entity_match',
+    'entity_pointstable', 'entity_teamsquad',
+  ];
+  const matchRows = await D.prepare("SELECT id FROM entity_match WHERE json_extract(data, '$.room_id') = ?").bind(String(roomId)).all();
+  const matchIds = (matchRows.results || []).map((row) => row.id);
+  const statements = tables.map((table) => D.prepare(
+    `DELETE FROM ${table} WHERE json_extract(data, '$.room_id') = ? OR json_extract(data, '$.auction_id') = ?`,
+  ).bind(String(roomId), String(roomId)));
+  if (matchIds.length) {
+    const marks = matchIds.map(() => '?').join(',');
+    statements.push(D.prepare(`DELETE FROM entity_matchdelivery WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+    statements.push(D.prepare(`DELETE FROM entity_matchplayerperformance WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+    statements.push(D.prepare(`DELETE FROM entity_pointstable WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+  }
+  const auditId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  statements.push(D.prepare('INSERT INTO entity_auctiondeletionaudit(id,data,created_date,updated_date) VALUES(?,?,?,?)').bind(auditId, JSON.stringify(audit || {}), now, now));
+  statements.push(D.prepare('DELETE FROM entity_auctionroom WHERE id = ?').bind(String(roomId)));
+  await D.batch(statements);
+  return { success: true };
+}

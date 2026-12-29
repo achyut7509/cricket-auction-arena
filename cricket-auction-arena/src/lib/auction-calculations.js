@@ -38,3 +38,10 @@ export function calculateMaximumAffordableBid({ remainingPurse, remainingSlots, 
     const minimum = Math.max(0, Number(minimumPlayerPrice) || 0);
     return Math.max(0, Math.min(purse, purse - slotsAfterPurchase * minimum));
 }
+
+/** Only the immutable original creator may delete a completed auction. */
+export function canDeleteCompletedAuction(room, user) {
+    if (!room || !user?.id || !room.created_by) return false;
+    const completed = ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"];
+    return String(room.created_by) === String(user.id) && completed.includes(String(room.status || "").toUpperCase());
+}
