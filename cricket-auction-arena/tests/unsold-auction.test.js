@@ -31,11 +31,11 @@ test("maximum squad slots and remaining purse are exposed for second-round eligi
 
 test("unsold round persists round identity and second-round sold counters", async () => {
     const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
-    assert.match(source, /auction_round: 2/);
+    assert.match(source, /auction_round: currentRound \+ 1/);
     assert.match(source, /first_round_sold_count/);
     assert.match(source, /second_round_sold_count/);
     assert.match(source, /unsold_round_total/);
-    assert.match(source, /status: "available",\s*auction_round: 2/);
+    assert.match(source, /status: "available",\s*auction_round: currentRound \+ 1/);
 });
 
 test("second-round player nomination rejects sold and already nominated players", async () => {
@@ -47,15 +47,15 @@ test("second-round player nomination rejects sold and already nominated players"
     assert.match(handler, /player\.status === "nominated"/);
 });
 
-test("end auction offers unsold round and blocks incomplete squads after round two", async () => {
+test("End Auction force-ends without minimum-squad validation", async () => {
     const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
     const start = source.indexOf("export const finalizeAuction = createServerFn");
     const end = source.indexOf("export const setLineup = createServerFn", start);
     const handler = source.slice(start, end);
-    assert.match(handler, /UNSOLD_ROUND_AVAILABLE/);
-    assert.match(handler, /SQUADS_INCOMPLETE/);
-    assert.match(handler, /missing \$\{team\.missing\}/);
-    assert.match(handler, /PLAYERS_REMAIN/);
+    assert.match(handler, /authorized force-end operation/i);
+    assert.match(handler, /canForceEndAuction\(room, context\.user\)/);
+    assert.doesNotMatch(handler, /SQUADS_INCOMPLETE/);
+    assert.doesNotMatch(handler, /summarizeSquadCompletion|SQUADS_INCOMPLETE|min_squad_size/);
     assert.match(handler, /event_type: "auction_completed"/);
     assert.match(handler, /type: "auction_completed"/);
 });
@@ -76,4 +76,14 @@ test("completion policy requires active lots and remaining players to be resolve
 
 test("completion policy finishes the active round queue before offering the unsold round", () => {
     assert.equal(evaluateAuctionCompletion({ incompleteTeams: [{ team: "Demo", missing: 1 }], unsoldCount: 3, unprocessedCount: 2 }).action, "continue_auction");
+});
+
+test("unsold auction can repeat for third and later rounds", async () => {
+    const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
+    const start = source.indexOf("async function reactivateUnsoldPlayers");
+    const end = source.indexOf("async function openLot", start);
+    const handler = source.slice(start, end);
+    assert.match(handler, /currentRound \+ 1/);
+    assert.doesNotMatch(handler, /if \\(room\\.unsold_round_started\\) return/);
+    assert.match(handler, /Unsold auction round/);
 });

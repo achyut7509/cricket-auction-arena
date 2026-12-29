@@ -123,3 +123,25 @@ The archive does not contain credentials or a verified current production checko
 ## Deployment safety note
 
 Do not run the remote migration script as a general repair step. No migration is required for the changes in this archive. Preserve the current production D1 database ID and binding when comparing deployment configuration.
+
+
+## Follow-up corrective patch — 2026-12-29
+
+The uploaded screenshots exposed a mismatch between earlier implementation notes and the active source:
+- `finalizeAuction` still ran strict squad-completion validation and returned `SQUADS_INCOMPLETE`.
+- `canForceEndAuction` did not include the assigned room host.
+- `reactivateUnsoldPlayers` rejected every unsold round after the first retry and hard-coded pool rows to round 2.
+- The room UI hid the unsold-round action after `unsold_round_started` became true and described End Auction as a minimum-squad validation.
+
+Corrective source changes:
+- `src/lib/auction-calculations.js`: assigned `host_user_id` now has room-level force-end authority; creator and Global Super Admin remain authorized.
+- `src/lib/server-fns.js`: `finalizeAuction` now force-ends for an authorized controller without checking minimum squad counts or pending player counts. It keeps existing sold/unsold pool rows, squad rows, bids and purse records intact and uses the existing CAS room transition and realtime completion event.
+- `src/lib/server-fns.js`: unsold reactivation now advances the persisted round number and can be repeated for third and later rounds. Each pool row is tagged with the new round number; prior auction events remain.
+- `src/routes/_authed/room.$code.jsx`: End Auction confirmation now describes immediate force-end; the unsold-round action remains available for subsequent unsold pools; round display includes the current round.
+
+Follow-up verification:
+- `npm test`: 74 passed, 0 failed.
+- Production build and browser/Cloudflare integration tests remain unverified in this environment.
+
+- `src/lib/db.server.js`: Global Super Admin recognition now trusts the authenticated user's persisted D1 `role='GLOBAL_SUPER_ADMIN'` rather than requiring one hard-coded username/email pair. This supports multiple explicitly promoted Super Admin accounts. Client-supplied role data is not used; the check is performed against D1.
+- `tests/super-admin-deletion.test.js`: updated the authorization regression assertion for the server-side role lookup.

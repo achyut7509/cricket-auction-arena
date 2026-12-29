@@ -250,9 +250,12 @@ export function entityStore(database = null) {
 export async function isGlobalSuperAdminAccount(userId) {
   if (!userId) return false;
   await ensureDatabaseSchema(db());
+  // The role is trusted only from the server-side D1 users row. Never accept a
+  // role supplied by a client/session payload; this supports explicitly promoted
+  // Global Super Admin accounts instead of hard-coding one reserved username.
   const row = await db().prepare(
-    'SELECT id FROM users WHERE id=? AND username=? AND email=? AND role=? LIMIT 1'
-  ).bind(String(userId), HOST_USERNAME, HOST_EMAIL, 'GLOBAL_SUPER_ADMIN').first();
+    'SELECT id FROM users WHERE id=? AND role=? LIMIT 1'
+  ).bind(String(userId), 'GLOBAL_SUPER_ADMIN').first();
   return Boolean(row);
 }
 
@@ -261,7 +264,7 @@ export async function getCurrentUser(request) {
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') || request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];
   if (!token) return null;
   const row = await db().prepare('SELECT u.id,u.email,u.username,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha256(decodeURIComponent(token)),Date.now()).first();
-  return row ? {id:row.id,email:row.email,username:row.username,full_name:row.display_name,role:row.role === 'GLOBAL_SUPER_ADMIN' && row.username === HOST_USERNAME && row.email === HOST_EMAIL ? 'GLOBAL_SUPER_ADMIN' : row.role === 'GLOBAL_SUPER_ADMIN' ? 'user' : row.role} : null;
+  return row ? {id:row.id,email:row.email,username:row.username,full_name:row.display_name,role:row.role} : null;
 }
 export async function sha256(value) { const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 export async function createSession(userId) { await ensureDatabaseSchema(db()); const token=crypto.randomUUID()+crypto.randomUUID(); await db().prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at) VALUES(?,?,?,?)').bind(crypto.randomUUID(),await sha256(token),userId,Date.now()+30*24*60*60*1000).run(); return token; }

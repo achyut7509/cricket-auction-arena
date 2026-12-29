@@ -136,7 +136,12 @@ async function nextAvailableLot(db, room, excludeKey) {
 }
 
 async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shouldBroadcast = true) {
-    if (room.unsold_round_started) return { ok: false, reason: "already_started" };
+    const currentRound = Math.max(1, Number(room.auction_round || 1));
+    // Each unsold pass is a distinct round. A CAS on lot_seq below prevents
+    // concurrent starts; prior rounds remain represented in auction events.
+    if (currentRound > 1 && ["AUCTION_COMPLETED", "COMPLETED", "CANCELLED"].includes(String(room.status || "").toUpperCase())) {
+        return { ok: false, reason: "already_completed" };
+    }
     const availablePage = await db.entities.AuctionPlayerPool.filter(
         { room_id: room.id, status: "available" }, { limit: 1 },
     );
@@ -151,9 +156,9 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
     // pool rows. Concurrent host clicks/automatic settlement can start it only once.
     const claimed = await casRoom(db, room, {
         unsold_round_started: true,
-        auction_round: 2,
-        first_round_sold_count: Number(room.sold_count || 0),
-        second_round_sold_count: 0,
+        auction_round: currentRound + 1,
+        ...(currentRound === 1 ? { first_round_sold_count: Number(room.sold_count || 0) } : {}),
+        second_round_sold_count: currentRound >= 2 ? Number(room.second_round_sold_count || 0) : 0,
         unsold_round_total: unsold.length,
         unsold_count: 0,
         unsold_round_started_at: Date.now(),
@@ -162,7 +167,7 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
     const updates = unsold.map((player, index) => ({
         id: player.id,
         status: "available",
-        auction_round: 2,
+        auction_round: currentRound + 1,
         nomination_order: index + 1,
         queue_status: "queued",
     }));
@@ -172,7 +177,7 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
     const fresh = await db.entities.AuctionRoom.get(room.id);
     const first = await nextAvailableLot(db, fresh, "");
     if (first) await openLot(db, fresh, first, shouldBroadcast);
-    await logEvent(db, room.id, "unsold_round_started", `Second-chance auction started with ${unsold.length} unsold players`, actorName);
+    await logEvent(db, room.id, "unsold_round_started", `Unsold auction round ${currentRound + 1} started with ${unsold.length} remaining players`, actorName);
     return { ok: true, count: unsold.length };
 }
 
@@ -1371,7 +1376,7 @@ export const startUnsoldRound = createServerFn({ method: "POST" })
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
-        if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the Host or Auction Creator can start the unsold round." };
+        if (!canControlRoom(room, context.user)) return { ok: false, error: "Only the assigned Host, Auction Creator or Super Admin can start the unsold round." };
         if (!["AUCTION_LIVE", "AUCTION_PAUSED"].includes(room.status)) return { ok: false, error: "The initial auction must be live or paused before starting the unsold round." };
         if (["live", "sealed", "settling"].includes(room.current_lot_status)) return { ok: false, error: "Close or settle the current player before starting the unsold round." };
         const participantPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 20 });
@@ -1501,67 +1506,19 @@ export const finalizeAuction = createServerFn({ method: "POST" })
         let room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
 
-        // Completion is deliberately narrower than ordinary host controls: only the
-        // original creator or Global Super Admin may request final validation.
+        // End Auction is an authorized force-end operation. Squad minimums,
+        // zero-player teams, unsold lots and unfinished queues must never trap
+        // an authorized operator. Unsold re-auction remains available through
+        // the explicit Start Unsold Round action before finalization.
         if (!canForceEndAuction(room, context.user)) {
-            return { ok: false, error: "Only the original Auction Creator or Global Super Admin can complete this auction." };
+            return { ok: false, error: "Only the assigned Host, original Auction Creator or Global Super Admin can end this auction." };
         }
 
-        // Normal completion is intentionally strict: squad minimums are evaluated
-        // from persisted TeamSquad rows, not cached participant counters.
-        const participantPage = await db.entities.AuctionParticipant.filter({ room_id: room.id }, { limit: 10000 });
-        const bidderTeams = (participantPage.items || participantPage).filter((participant) =>
-            !participant.is_spectator && participant.participant_role !== "spectator",
-        );
-        const completionSquadPage = await db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 10000 });
-        const squadRows = completionSquadPage.items || completionSquadPage;
         const completedStatuses = ["AUCTION_COMPLETED", "COMPLETED"];
         const wasAlreadyEnded = completedStatuses.includes(String(room.status || "").toUpperCase());
-        const minimumSquad = Number(room.min_squad_size || room.squad_size || 0);
-        const maximumSquad = Number(room.max_squad_size || room.squad_size || 0);
-        const squadSummary = summarizeSquadCompletion(bidderTeams, squadRows, minimumSquad, maximumSquad);
-        const incompleteTeams = squadSummary.incomplete;
-        const poolStatePage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 10000 });
-        const poolState = poolStatePage.items || poolStatePage;
-        const unsoldPlayers = poolState.filter((player) => player.status === "unsold");
-        const unprocessedPlayers = poolState.filter((player) => ["available", "nominated"].includes(player.status));
-        const completionDecision = evaluateAuctionCompletion({
-            incompleteTeams,
-            unsoldCount: unsoldPlayers.length,
-            unprocessedCount: unprocessedPlayers.length,
-            activeLot: ["live", "sealed", "settling"].includes(room.current_lot_status),
-            unsoldRoundStarted: !!room.unsold_round_started,
-            alreadyCompleted: wasAlreadyEnded,
-        });
-        if (completionDecision.action === "conduct_unsold_auction") {
-            return {
-                ok: false,
-                code: "UNSOLD_ROUND_AVAILABLE",
-                action: "conduct_unsold_auction",
-                error: "Some teams have not completed their minimum squad requirements. Would you like to conduct the Unsold Players Auction?",
-                unsoldCount: unsoldPlayers.length,
-                incompleteTeams,
-            };
-        }
-        if (completionDecision.action === "continue_auction") {
-            return { ok: false, code: "PLAYERS_REMAIN", error: `${unprocessedPlayers.length} players are still available, nominated, or awaiting settlement. Finish the current player queue before completing the auction.`, incompleteTeams };
-        }
-        if (completionDecision.action === "blocked_incomplete_squads") {
-            return {
-                ok: false,
-                code: "SQUADS_INCOMPLETE",
-                error: `Auction cannot be completed. Incomplete teams: ${incompleteTeams.map((team) => `${team.team} (${team.count}/${team.required}, missing ${team.missing})`).join(", ")}.`,
-                incompleteTeams,
-                unsoldRemaining: unsoldPlayers.length,
-                unsoldRoundCompleted: !!room.unsold_round_started,
-            };
-        }
-        if (completionDecision.action === "close_active_lot") {
-            return { ok: false, code: "LOT_ACTIVE", error: "Close or settle the active player before completing the auction." };
-        }
 
         const actorName = context.user.full_name || context.user.email || "Auction Creator";
-        const terminationMessage = "Auction completed after all minimum squad requirements were satisfied.";
+        const terminationMessage = "Auction ended by an authorized auction controller. Incomplete squads and remaining unsold players were preserved.";
         if (!wasAlreadyEnded) {
             // Retry the atomic room transition if a bid/lot operation wins the race.
             // Bids are accepted only while status is AUCTION_LIVE, so once this CAS

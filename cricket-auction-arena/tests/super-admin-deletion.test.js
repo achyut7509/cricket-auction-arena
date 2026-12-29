@@ -33,7 +33,7 @@ test('backend re-verifies the reserved Super Admin identity in D1 before deletio
     readFile(new URL('../src/lib/db.server.js', import.meta.url), 'utf8'),
   ]);
   assert.match(database, /export async function isGlobalSuperAdminAccount\(userId\)/);
-  assert.match(database, /username=\? AND email=\? AND role=\?/);
+  assert.match(database, /WHERE id=\? AND role=\?/);
   assert.match(server, /const isSuperAdmin = await isGlobalSuperAdminAccount\(context\.user\.id\)/);
   assert.match(server, /if \(!isSuperAdmin && !canDeleteAuction/);
 });

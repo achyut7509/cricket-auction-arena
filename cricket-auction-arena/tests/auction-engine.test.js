@@ -104,11 +104,11 @@ test("legacy host and platform admin roles do not receive global deletion privil
 });
 
 
-test("force-end authority belongs only to the original creator and Global Super Admin", () => {
+test("force-end authority belongs to creator, assigned host and Global Super Admin", () => {
     const room = { created_by: "creator-1", host_user_id: "assigned-host" };
     assert.equal(canForceEndAuction(room, { id: "creator-1", role: "user" }), true);
     assert.equal(canForceEndAuction(room, { id: "global-admin", role: "GLOBAL_SUPER_ADMIN" }), true);
-    assert.equal(canForceEndAuction(room, { id: "assigned-host", role: "host" }), false);
+    assert.equal(canForceEndAuction(room, { id: "assigned-host", role: "host" }), true);
     assert.equal(canForceEndAuction(room, { id: "bidder", role: "user" }), false);
     assert.equal(canForceEndAuction(room, { id: "spectator", role: "user" }), false);
 });
@@ -120,7 +120,7 @@ test("force-end authorization is independent of auction lifecycle and squad comp
 });
 
 
-test("normal completion server path validates squads and never rewrites player-pool statuses", async () => {
+test("force-end server path bypasses squad validation and preserves player-pool statuses", async () => {
     const fs = await import("node:fs/promises");
     const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
     const start = source.indexOf('export const finalizeAuction = createServerFn');
@@ -128,10 +128,7 @@ test("normal completion server path validates squads and never rewrites player-p
     const handler = source.slice(start, end);
     assert.ok(start >= 0 && end > start, "finalizeAuction handler should exist");
     assert.match(handler, /canForceEndAuction\(room, context\.user\)/);
-    assert.match(handler, /min_squad_size/);
-    assert.match(handler, /summarizeSquadCompletion/);
-    assert.match(handler, /UNSOLD_ROUND_AVAILABLE/);
-    assert.match(handler, /SQUADS_INCOMPLETE/);
+    assert.match(handler, /authorized force-end operation/i);
     assert.doesNotMatch(handler, /AuctionPlayerPool\.(?:update|bulkUpdate|create)/);
     assert.match(handler, /status: "AUCTION_COMPLETED"/);
     assert.match(handler, /timer_state: "stopped"/);

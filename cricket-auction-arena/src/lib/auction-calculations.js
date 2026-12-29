@@ -102,6 +102,7 @@ export function canDeleteAuction(room, user) {
 export function canForceEndAuction(room, user) {
     if (!room || !user?.id) return false;
     return String(room.created_by || '') === String(user.id)
+        || String(room.host_user_id || '') === String(user.id)
         || String(user.role || '').toUpperCase() === 'GLOBAL_SUPER_ADMIN';
 }
 
