@@ -1,0 +1,289 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, getRoomBidIncrement, getRoomBidValidation } from "../src/lib/bid-rules.js";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, calculateBidStrategy } from "../src/lib/auction-calculations.js";
+
+test("base bid options show base, plus one increment, plus two increments", () => {
+    assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
+});
+
+test("suggested options move with the current highest bid", () => {
+    assert.deepEqual(getSuggestedBids(5, 5, 5, 100), [10, 15, 20]);
+    assert.deepEqual(getSuggestedBids(10, 5, 5, 100), [15, 20, 25]);
+});
+
+
+test("three quick-bid cards follow the exact requested progression", () => {
+    assert.deepEqual(getQuickBidCards(0, 5, 5).map((card) => card.amount), [5, 10, 15]);
+    assert.deepEqual(getQuickBidCards(5, 5, 5).map((card) => card.amount), [10, 15, 20]);
+    assert.deepEqual(getQuickBidCards(10, 5, 5).map((card) => card.amount), [15, 20, 25]);
+    assert.deepEqual(getQuickBidCards(15, 5, 5).map((card) => card.amount), [20, 25, 30]);
+});
+
+test("quick-bid cards use the configured increment rather than a hardcoded amount", () => {
+    assert.deepEqual(getQuickBidCards(0, 100, 25).map((card) => card.amount), [100, 125, 150]);
+    assert.deepEqual(getQuickBidCards(100, 100, 25).map((card) => card.amount), [125, 150, 175]);
+});
+
+test("consecutive accepted bids move all three cards from the latest accepted bid", () => {
+    const states = [0, 5, 10, 15, 20, 25].map((bid) => getQuickBidCards(bid, 5, 5).map((card) => card.amount));
+    assert.deepEqual(states, [[5, 10, 15], [10, 15, 20], [15, 20, 25], [20, 25, 30], [25, 30, 35], [30, 35, 40]]);
+});
+
+test("custom bids must follow the exact configured increment", () => {
+    assert.equal(getNextMinimumBid(5, 5, 5), 10);
+    assert.equal(isValidIncrementBid(10, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(15, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(12, 5, 5, 5), false);
+    assert.equal(isValidIncrementBid(9, 5, 5, 5), false);
+});
+
+test("the displayed next minimum of 10 is accepted when current bid is 5 and increment is 5", () => {
+    const validation = getBidIncrementValidation(10, 5, 5, 5);
+    assert.equal(validation.valid, true);
+    assert.equal(validation.minimum, 10);
+    assert.equal(validation.reference, 5);
+    assert.equal(validation.increment, 5);
+});
+
+test("custom increment validation also supports a different base price", () => {
+    assert.equal(isValidIncrementBid(20, 0, 20, 5), true);
+    assert.equal(isValidIncrementBid(25, 0, 20, 5), true);
+    assert.equal(isValidIncrementBid(22, 0, 20, 5), false);
+});
+
+test("suggested bids respect the bidder's maximum affordable amount", () => {
+    assert.deepEqual(getSuggestedBids(5, 5, 5, 15), [10, 15]);
+});
+
+test("All-In is available only on the final mandatory squad slot", () => {
+    assert.equal(isFinalRequiredSlot(11, 10), true);
+    assert.equal(isFinalRequiredSlot(11, 9), false);
+    assert.equal(isFinalRequiredSlot(11, 11), false);
+});
+
+test("open-bid lots use the host-configured initial timer", () => {
+    assert.equal(OPEN_BID_TIMER_SECONDS, 60);
+    assert.equal(getInitialOpenBidDeadline(1_000), 61_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 45), 46_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 5), 6_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 120), 121_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 1), 2_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 180), 181_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 600), 601_000);
+});
+
+test("accepted bids reset to the configured duration outside the final window", () => {
+    const end = 60_000;
+    for (const remainingSeconds of [55, 48, 40, 30, 20, 16]) {
+        const acceptedAt = end - remainingSeconds * 1000;
+        assert.equal(getLotEndAfterBid(end, acceptedAt, 12, 15), acceptedAt + 12_000, `${remainingSeconds}s remaining`);
+    }
+});
+
+test("accepted bids in the configured final window use the final-window duration", () => {
+    const end = 60_000;
+    assert.equal(getLotEndAfterBid(end, 45_000, 12, 15), 60_000, "exactly 15s remaining resets to 15s");
+    assert.equal(getLotEndAfterBid(end, 46_000, 12, 15), 61_000, "14s remaining resets to 15s");
+    assert.equal(getLotEndAfterBid(end, 57_000, 12, 15), 72_000, "3s remaining resets to 15s");
+    assert.equal(getLotEndAfterBid(end, 30_000, 12, 0), 42_000, "zero disables final-window override");
+});
+
+
+test("continuous bidding accepts repeated teams whenever they are no longer constrained by turn order", () => {
+    const sequence = [
+        ["Team A", 5], ["Team B", 10], ["Team A", 15], ["Team D", 20],
+        ["Team B", 25], ["Team A", 30], ["Team C", 35], ["Team D", 40],
+    ];
+    let current = 0;
+    for (const [, amount] of sequence) {
+        assert.equal(isValidIncrementBid(amount, current, 5, 5), true);
+        current = amount;
+    }
+    assert.equal(current, 40);
+});
+
+test("configured reset and anti-sniping timers are independently applied", () => {
+    const originalDeadline = 60_000;
+    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 8, 15), 38_000);
+    assert.equal(getLotEndAfterBid(originalDeadline, 45_000, 8, 15), 60_000);
+    assert.equal(getLotEndAfterBid(originalDeadline, 51_000, 8, 15), 66_000);
+    assert.equal(getLotEndAfterBid(66_000, 60_000, 8, 15), 75_000);
+    assert.equal(getLotEndAfterBid(500_000, 200_000, 180, 65), 380_000, "normal bid uses 180s reset");
+    assert.equal(getLotEndAfterBid(260_000, 200_000, 180, 65), 265_000, "bid inside 65s window resets to 65s");
+});
+
+test("increment validation is relative to the latest reference, not zero", () => {
+    assert.equal(isValidIncrementBid(5, 0, 5, 5), true); // opening bid equals base
+    assert.equal(isValidIncrementBid(10, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(15, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(20, 5, 5, 5), true);
+    assert.equal(isValidIncrementBid(11, 6, 5, 5), true);
+    assert.equal(isValidIncrementBid(16, 6, 5, 5), true);
+    assert.equal(isValidIncrementBid(21, 6, 5, 5), true);
+    assert.equal(isValidIncrementBid(20, 15, 5, 5), true);
+    assert.equal(isValidIncrementBid(25, 15, 5, 5), true);
+    assert.equal(isValidIncrementBid(22, 20, 5, 5), false);
+    assert.equal(isValidIncrementBid(23, 20, 5, 5), false);
+});
+
+test("quick bid cards use the same relative increment calculation for a non-multiple current bid", () => {
+    assert.deepEqual(getQuickBidCards(6, 5, 5).map((card) => card.amount), [11, 16, 21]);
+});
+
+test("increment validation supports configured increments other than five", () => {
+    assert.equal(isValidIncrementBid(113, 103, 10, 10), true);
+    assert.equal(isValidIncrementBid(123, 103, 10, 10), true);
+    assert.equal(isValidIncrementBid(118, 103, 10, 10), false);
+    assert.equal(isValidIncrementBid(107, 103, 10, 2), true);
+});
+
+test("currency increment arithmetic uses integer paise without floating point modulo", () => {
+    assert.equal(isValidIncrementBid(10.15, 10.05, 10, 0.05), true);
+    assert.equal(isValidIncrementBid(10.17, 10.05, 10, 0.05), false);
+});
+
+test("increment validation returns precise stale and increment reasons using the latest reference", async () => {
+    const { getBidIncrementValidation } = await import("../src/lib/bid-rules.js");
+    assert.deepEqual(getBidIncrementValidation(5, 0, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(10, 5, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(15, 10, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(20, 15, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(27, 20, 5, 5).reason, "invalid_increment");
+    assert.equal(getBidIncrementValidation(22, 20, 5, 5).reason, "stale_bid");
+    assert.equal(getBidIncrementValidation(15, 20, 5, 5).reason, "stale_bid");
+});
+
+test("configured increment aliases resolve identically for older and current room records", async () => {
+    const { getRoomBidIncrement } = await import("../src/lib/bid-rules.js");
+    assert.equal(getRoomBidIncrement({ base_bid_increment: 10 }), 10);
+    assert.equal(getRoomBidIncrement({ minimum_custom_bid_increment: 7 }), 7);
+    assert.equal(getRoomBidIncrement({ bid_increment: 2.5 }), 2.5);
+    assert.equal(getRoomBidIncrement({}), 5);
+});
+
+test("legacy epoch seconds are normalized to milliseconds without changing modern timestamps", async () => {
+    const { normalizeEpochMilliseconds } = await import("../src/lib/bid-rules.js");
+    assert.equal(normalizeEpochMilliseconds(1_800_000_000), 1_800_000_000_000);
+    assert.equal(normalizeEpochMilliseconds(1_800_000_000_000), 1_800_000_000_000);
+    assert.equal(normalizeEpochMilliseconds(0), 0);
+});
+
+test("card amounts remain anchored to a non-round current bid and configured increment", () => {
+    assert.deepEqual(getQuickBidCards(6, 5, 5).map((card) => card.amount), [11, 16, 21]);
+    assert.deepEqual(getQuickBidCards(100, 90, 7).map((card) => card.amount), [107, 114, 121]);
+});
+
+
+test("custom bid accepts any positive multiple of the increment above the latest accepted bid", async () => {
+    const { getBidIncrementValidation } = await import("../src/lib/bid-rules.js");
+    for (const amount of [15, 20, 25, 30, 35]) {
+        assert.equal(getBidIncrementValidation(amount, 10, 5, 5).valid, true, `₹${amount} should be valid`);
+    }
+    for (const amount of [11, 12, 13, 14, 16, 17]) {
+        assert.equal(getBidIncrementValidation(amount, 10, 5, 5).valid, false, `₹${amount} should be invalid`);
+    }
+});
+
+test("custom bid validation is anchored to the current highest bid, not zero", async () => {
+    const { getBidIncrementValidation } = await import("../src/lib/bid-rules.js");
+    assert.equal(getBidIncrementValidation(11, 6, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(16, 6, 5, 5).valid, true);
+    assert.equal(getBidIncrementValidation(12, 6, 5, 5).valid, false);
+});
+
+
+test("pool requirement keeps player quantities separate from purse amounts", () => {
+    assert.deepEqual(calculatePoolRequirement({
+        maxBidders: 2, squadSize: 5, reservePlayers: 20, eligiblePlayers: 20,
+    }), {
+        requiredSquadPlayers: 10, reservePlayers: 20, totalRequiredPool: 30,
+        eligiblePlayers: 20, shortage: 10, surplus: 0,
+    });
+    assert.equal(calculatePoolRequirement({
+        maxBidders: 2, squadSize: 5, reservePlayers: 20, eligiblePlayers: 30,
+    }).shortage, 0);
+});
+
+test("team purse summary derives spend, remaining balance and slots from actual purchases", () => {
+    assert.deepEqual(calculateTeamPurse({
+        startingPurse: 1000, spentPurse: 250, squadSize: 5, playersPurchased: 2,
+    }), {
+        startingPurse: 1000, spentPurse: 250, remainingPurse: 750,
+        squadCapacity: 5, playersPurchased: 2, remainingSlots: 3, averagePurchase: 125,
+    });
+});
+
+test("maximum affordable bid preserves minimum price for the remaining two slots", () => {
+    assert.equal(calculateMaximumAffordableBid({
+        remainingPurse: 600, remainingSlots: 3, minimumPlayerPrice: 20,
+    }), 560);
+});
+
+test("multiplier quick bids use the configured 1, 2, 3, 5 and 10 tiers", () => {
+    const room = { bid_increment_mode: "multiplier", base_bid_increment: 5, allowed_bid_multipliers: [1, 2, 3, 5, 10] };
+    assert.equal(getRoomBidIncrement(room), 5);
+    assert.deepEqual(getQuickBidCards(10, 5, 5, room).map((card) => card.amount), [15, 20, 25, 35, 60]);
+});
+
+test("fixed increment mode is independent of multiplier tiers", () => {
+    const room = { bid_increment_mode: "fixed", fixed_bid_increment: 10, base_bid_increment: 5, allowed_bid_multipliers: [1, 2, 3, 5, 10] };
+    assert.equal(getRoomBidIncrement(room), 10);
+    assert.deepEqual(getQuickBidCards(100, 5, 10, room).map((card) => card.amount), [110, 120, 130]);
+});
+
+
+test("tier validation accepts only the configured multiplier amounts", () => {
+    const room = { bid_increment_mode: "multiplier", base_bid_increment: 5, allowed_bid_multipliers: [2, 3, 5] };
+    assert.equal(getRoomBidValidation(15, 10, 5, room).valid, false);
+    assert.equal(getRoomBidValidation(20, 10, 5, room).valid, true);
+    assert.equal(getRoomBidValidation(25, 10, 5, room).valid, true);
+    assert.equal(getRoomBidValidation(30, 10, 5, room).valid, false);
+});
+
+test("flexible custom bids use the separate minimum custom increment", () => {
+    const room = {
+        bid_increment_mode: "multiplier", base_bid_increment: 5,
+        allowed_bid_multipliers: [1, 2, 3], flexible_custom_bidding: true,
+        minimum_custom_bid_increment: 1,
+    };
+    assert.equal(getRoomBidValidation(11, 10, 5, room, true).valid, true);
+    assert.equal(getRoomBidValidation(11, 10, 5, room, false).valid, false);
+});
+
+
+test("bidder hold allowance is shared per nominated player and not per bidder", () => {
+    assert.deepEqual(calculateBidderHoldState({
+        bidder_hold_enabled: true, bidder_hold_count: 2, current_lot_holds_used: 1,
+        bidder_hold_seconds: 30, status: "AUCTION_LIVE", hold_ends_at: 0,
+    }), { enabled: true, maximum: 2, used: 1, remaining: 1, active: false, holdEndsAt: 0, durationSeconds: 30 });
+});
+
+test("bidder hold state disables holds and recognises an active server hold", () => {
+    assert.equal(calculateBidderHoldState({ bidder_hold_enabled: false, bidder_hold_count: 2 }).remaining, 0);
+    const active = calculateBidderHoldState({
+        bidder_hold_enabled: true, bidder_hold_count: 2, current_lot_holds_used: 2,
+        bidder_hold_seconds: 30, status: "AUCTION_HELD", hold_ends_at: 123456,
+    });
+    assert.equal(active.remaining, 0);
+    assert.equal(active.active, true);
+    assert.equal(active.holdEndsAt, 123456);
+});
+
+
+test("strategic bid recommendations snap to legal increments and affordable ceiling", () => {
+    const plan = calculateBidStrategy({ cap: 78, nextMinimum: 15, reference: 10, increment: 5, rawWalkAway: 77 });
+    assert.equal(plan.canBid, true);
+    assert.equal(plan.walkAway, 75);
+    assert.equal(plan.conservative, 50);
+    assert.equal(plan.balanced, 65);
+    assert.equal(plan.aggressive, 75);
+    assert.equal(plan.maximumValid, 75);
+});
+
+test("strategic bid assistant disables recommendations when the next valid bid is unaffordable", () => {
+    const plan = calculateBidStrategy({ cap: 13, nextMinimum: 15, reference: 10, increment: 5, rawWalkAway: 20 });
+    assert.equal(plan.canBid, false);
+    assert.equal(plan.walkAway, 0);
+    assert.equal(plan.maximumValid, 10);
+});
