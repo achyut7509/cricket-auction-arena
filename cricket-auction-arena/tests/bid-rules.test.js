@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, resolveIncrementForAmount, parseBidIncrementSchedule } from "../src/lib/bid-rules.js";
+import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, getRoomBidIncrement, getRoomBidValidation } from "../src/lib/bid-rules.js";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid } from "../src/lib/auction-calculations.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -66,13 +67,6 @@ test("each open-bid lot starts with a server deadline exactly 60 seconds ahead",
     assert.equal(getInitialOpenBidDeadline(1_000), 61_000);
 });
 
-test("host-configured 60, 80 and 100 second durations are preserved for each new player", () => {
-    const now = 1_000_000;
-    assert.equal(getInitialOpenBidDeadline(now, 60), now + 60_000);
-    assert.equal(getInitialOpenBidDeadline(now, 80), now + 80_000);
-    assert.equal(getInitialOpenBidDeadline(now, 100), now + 100_000);
-});
-
 test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the original deadline", () => {
     const end = 60_000;
     for (const remainingSeconds of [55, 48, 40, 30, 20, 16]) {
@@ -81,17 +75,16 @@ test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the origin
     }
 });
 
-test("a bid at exactly 15 seconds does not extend; bids below 15 seconds add exactly 15 seconds", () => {
+test("a bid in the final 15 seconds resets the deadline to acceptance time plus 15 seconds", () => {
     const end = 60_000;
-    assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), end, "exactly 15s remaining does not extend");
-    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 75_000, "14s remaining adds 15s");
-    assert.equal(getLotEndAfterBid(end, 50_000, 15, 15), 75_000, "10s remaining adds 15s");
-    assert.equal(getLotEndAfterBid(end, 55_000, 15, 15), 75_000, "5s remaining adds 15s");
-    assert.equal(getLotEndAfterBid(end, 58_000, 15, 15), 75_000, "2s remaining adds 15s");
-    assert.equal(getLotEndAfterBid(75_000, 61_000, 15, 15), 90_000, "a subsequent late bid adds another 15s");
-    assert.equal(getLotEndAfterBid(75_000, 59_000, 15, 15), 75_000, "more than 15s remaining does not extend");
-    assert.equal(getLotEndAfterBid(75_000, 75_000, 15, 15), 75_000, "expired lot does not extend");
+    assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), 60_000, "exactly 15s remaining gives a 15s deadline");
+    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 61_000, "14s remaining resets to now + 15s");
+    assert.equal(getLotEndAfterBid(end, 57_000, 15, 15), 72_000, "3s remaining resets to now + 15s");
+    assert.equal(getLotEndAfterBid(72_000, 60_000, 15, 15), 75_000, "a subsequent late bid resets again to now + 15s");
+    assert.equal(getLotEndAfterBid(72_000, 56_000, 15, 15), 72_000, "more than 15s remaining does not extend");
+    assert.equal(getLotEndAfterBid(72_000, 72_000, 15, 15), 72_000, "expired lot does not extend");
 });
+
 
 test("continuous bidding accepts repeated teams whenever they are no longer constrained by turn order", () => {
     const sequence = [
@@ -106,18 +99,16 @@ test("continuous bidding accepts repeated teams whenever they are no longer cons
     assert.equal(current, 40);
 });
 
-test("timer extension is unchanged above 15 seconds and adds exactly 15 seconds to the existing deadline in final window", () => {
+test("timer extension is unchanged above 15 seconds and resets to acceptance time plus 15 seconds in final window", () => {
     const originalDeadline = 60_000;
     assert.equal(getLotEndAfterBid(originalDeadline, 12_000, 15, 15), originalDeadline); // 48s remain
     assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 15, 15), originalDeadline); // 30s remain
     assert.equal(getLotEndAfterBid(originalDeadline, 40_000, 15, 15), originalDeadline); // 20s remain
     assert.equal(getLotEndAfterBid(originalDeadline, 44_000, 15, 15), originalDeadline); // 16s remain
-    const atBoundary = getLotEndAfterBid(originalDeadline, 45_000, 15, 15);
-    assert.equal(atBoundary, originalDeadline); // exactly 15s does not extend
-    const firstExtension = getLotEndAfterBid(originalDeadline, 46_000, 15, 15);
-    assert.equal(firstExtension, 75_000); // 14s remaining + exactly 15s
-    assert.equal(getLotEndAfterBid(firstExtension, 61_000, 15, 15), 90_000);
-    assert.equal(getLotEndAfterBid(90_000, 76_000, 15, 15), 105_000);
+    const firstExtension = getLotEndAfterBid(originalDeadline, 45_000, 15, 15);
+    assert.equal(firstExtension, 60_000);
+    assert.equal(getLotEndAfterBid(firstExtension, 51_000, 15, 15), 66_000);
+    assert.equal(getLotEndAfterBid(66_000, 60_000, 15, 15), 75_000);
 });
 
 test("increment validation is relative to the latest reference, not zero", () => {
@@ -200,57 +191,60 @@ test("custom bid validation is anchored to the current highest bid, not zero", a
 });
 
 
-test("host-configured open timer is used for the initial lot deadline", () => {
-    assert.equal(getInitialOpenBidDeadline(1_000, 60), 61_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 80), 81_000);
-    assert.equal(getInitialOpenBidDeadline(1_000, 100), 101_000);
+test("pool requirement keeps player quantities separate from purse amounts", () => {
+    assert.deepEqual(calculatePoolRequirement({
+        maxBidders: 2, squadSize: 5, reservePlayers: 20, eligiblePlayers: 20,
+    }), {
+        requiredSquadPlayers: 10, reservePlayers: 20, totalRequiredPool: 30,
+        eligiblePlayers: 20, shortage: 10, surplus: 0,
+    });
+    assert.equal(calculatePoolRequirement({
+        maxBidders: 2, squadSize: 5, reservePlayers: 20, eligiblePlayers: 30,
+    }).shortage, 0);
 });
 
-test("tiered schedule resolves increment by current bid band", () => {
+test("team purse summary derives spend, remaining balance and slots from actual purchases", () => {
+    assert.deepEqual(calculateTeamPurse({
+        startingPurse: 1000, spentPurse: 250, squadSize: 5, playersPurchased: 2,
+    }), {
+        startingPurse: 1000, spentPurse: 250, remainingPurse: 750,
+        squadCapacity: 5, playersPurchased: 2, remainingSlots: 3, averagePurchase: 125,
+    });
+});
+
+test("maximum affordable bid preserves minimum price for the remaining two slots", () => {
+    assert.equal(calculateMaximumAffordableBid({
+        remainingPurse: 600, remainingSlots: 3, minimumPlayerPrice: 20,
+    }), 560);
+});
+
+test("multiplier quick bids use the configured 1, 2, 3, 5 and 10 tiers", () => {
+    const room = { bid_increment_mode: "multiplier", base_bid_increment: 5, allowed_bid_multipliers: [1, 2, 3, 5, 10] };
+    assert.equal(getRoomBidIncrement(room), 5);
+    assert.deepEqual(getQuickBidCards(10, 5, 5, room).map((card) => card.amount), [15, 20, 25, 35, 60]);
+});
+
+test("fixed increment mode is independent of multiplier tiers", () => {
+    const room = { bid_increment_mode: "fixed", fixed_bid_increment: 10, base_bid_increment: 5, allowed_bid_multipliers: [1, 2, 3, 5, 10] };
+    assert.equal(getRoomBidIncrement(room), 10);
+    assert.deepEqual(getQuickBidCards(100, 5, 10, room).map((card) => card.amount), [110, 120, 130]);
+});
+
+
+test("tier validation accepts only the configured multiplier amounts", () => {
+    const room = { bid_increment_mode: "multiplier", base_bid_increment: 5, allowed_bid_multipliers: [2, 3, 5] };
+    assert.equal(getRoomBidValidation(15, 10, 5, room).valid, false);
+    assert.equal(getRoomBidValidation(20, 10, 5, room).valid, true);
+    assert.equal(getRoomBidValidation(25, 10, 5, room).valid, true);
+    assert.equal(getRoomBidValidation(30, 10, 5, room).valid, false);
+});
+
+test("flexible custom bids use the separate minimum custom increment", () => {
     const room = {
-        base_bid_increment: 5,
-        bid_increment_schedule: [
-            { upTo: 50, increment: 5 },
-            { upTo: 100, increment: 10 },
-            { upTo: 200, increment: 20 },
-            { upTo: null, increment: 25 },
-        ],
+        bid_increment_mode: "multiplier", base_bid_increment: 5,
+        allowed_bid_multipliers: [1, 2, 3], flexible_custom_bidding: true,
+        minimum_custom_bid_increment: 1,
     };
-    assert.equal(resolveIncrementForAmount(room, 0), 5);
-    assert.equal(resolveIncrementForAmount(room, 45), 5);
-    assert.equal(resolveIncrementForAmount(room, 50), 10);
-    assert.equal(resolveIncrementForAmount(room, 99), 10);
-    assert.equal(resolveIncrementForAmount(room, 150), 20);
-    assert.equal(resolveIncrementForAmount(room, 250), 25);
-});
-
-test("tiered schedule drives next minimum and validation", () => {
-    const room = {
-        base_bid_increment: 5,
-        bid_increment_schedule: [
-            { upTo: 50, increment: 5 },
-            { upTo: 100, increment: 10 },
-            { upTo: null, increment: 25 },
-        ],
-    };
-    assert.equal(getNextMinimumBid(45, 20, room), 50);
-    assert.equal(getNextMinimumBid(50, 20, room), 60);
-    assert.equal(getBidIncrementValidation(60, 50, 20, room).valid, true);
-    assert.equal(getBidIncrementValidation(55, 50, 20, room).valid, false);
-    assert.equal(getBidIncrementValidation(20, 0, 20, room).valid, true);
-});
-
-test("flat increment still works when schedule is absent", () => {
-    const room = { base_bid_increment: 7 };
-    assert.equal(resolveIncrementForAmount(room, 100), 7);
-    assert.equal(getNextMinimumBid(14, 7, room), 21);
-    assert.equal(getBidIncrementValidation(21, 14, 7, room).valid, true);
-    assert.equal(getBidIncrementValidation(20, 14, 7, room).valid, false);
-});
-
-test("parseBidIncrementSchedule rejects invalid rows", () => {
-    assert.equal(parseBidIncrementSchedule(null), null);
-    assert.equal(parseBidIncrementSchedule([]), null);
-    assert.equal(parseBidIncrementSchedule([{ upTo: 50, increment: 0 }]), null);
-    assert.ok(parseBidIncrementSchedule([{ upTo: 50, increment: 5 }]));
+    assert.equal(getRoomBidValidation(11, 10, 5, room, true).valid, true);
+    assert.equal(getRoomBidValidation(11, 10, 5, room, false).valid, false);
 });

@@ -20,8 +20,8 @@ function SummaryCard({ title, icon: Icon, children, accent = false }) {
 
 export function BidSummaryCards({ room, highestBidder }) {
     const hasBid = Number(room?.bid_count || 0) > 0 && Number(room?.current_high_bid || 0) > 0;
-    const increment = getRoomBidIncrement(room, Number(room?.current_high_bid || 0) || Number(room?.current_lot_base || 0));
-    const nextMinimum = getNextMinimumBid(room?.current_high_bid || 0, room?.current_lot_base || 0, room);
+    const increment = getRoomBidIncrement(room);
+    const nextMinimum = getNextMinimumBid(room?.current_high_bid || 0, room?.current_lot_base || 0, increment);
     const currentAmount = hasBid ? room.current_high_bid : room?.current_lot_base;
     const bidderName = highestBidder?.display_name || highestBidder?.user_email || highestBidder?.username || "";
 

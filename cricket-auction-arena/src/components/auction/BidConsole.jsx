@@ -16,12 +16,11 @@ function formatInr(value) {
 
 export function BidConsole({
     room, me, maxBid, nextMin, remaining, onBid, onSealedBid,
-    onUseHold, mySealedBid, busy, isLive, holdRemaining = 0,
+    onUseHold, mySealedBid, busy, isLive,
 }) {
+    const increment = getRoomBidIncrement(room);
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
-    // Resolve increment from room config (flat or tiered schedule) at the current reference.
-    const increment = getRoomBidIncrement(room, currentBid > 0 ? currentBid : basePrice);
     const [amount, setAmount] = useState(nextMin || basePrice || 0);
     const [customAmount, setCustomAmount] = useState("");
     const [customError, setCustomError] = useState("");
@@ -33,13 +32,16 @@ export function BidConsole({
     }, [nextMin, currentBid, basePrice]);
 
     const quickBidCards = useMemo(
-        () => getQuickBidCards(currentBid, basePrice, room),
-        [currentBid, basePrice, room],
+        () => getQuickBidCards(currentBid, basePrice, increment, room),
+        [currentBid, basePrice, increment],
     );
     const availableQuickBidCount = quickBidCards.filter((card) => card.amount >= nextMin && card.amount <= maxBid).length;
-    const customMinimum = getNextMinimumBid(currentBid, basePrice, room);
+    const customIncrement = room?.flexible_custom_bidding
+        ? Number(room?.minimum_custom_bid_increment || increment)
+        : increment;
+    const customMinimum = getNextMinimumBid(currentBid, basePrice, customIncrement);
     const customValidation = customAmount.trim() && Number.isSafeInteger(Number(customAmount))
-        ? getBidIncrementValidation(Number(customAmount), currentBid, basePrice, room)
+        ? getBidIncrementValidation(Number(customAmount), currentBid, basePrice, customIncrement)
         : null;
 
     const squadFull = me ? (me.players_count || 0) >= room.squad_size : false;
@@ -48,9 +50,8 @@ export function BidConsole({
     const timerStarted = Number(room?.lot_ends_at || 0) > 0;
     const closed = !isLive || !timerStarted || remaining <= 0;
     const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
-    const holdsAllowed = Math.min(3, Math.max(0, Number(room?.bidder_hold_count || 0)));
-    const holdsUsed = Math.max(0, Number(room?.lot_holds_used || 0));
-    const holdsRemaining = Math.max(0, holdsAllowed - holdsUsed);
+    const holdsAllowed = Math.max(0, Number(room?.bidder_hold_count || 0));
+    const holdsRemaining = Math.max(0, holdsAllowed - Number(me?.holds_used || 0));
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
         const bidAmount = Math.round(Number(value));
@@ -73,9 +74,9 @@ export function BidConsole({
             setCustomError("Enter a positive whole-rupee amount.");
             return;
         }
-        const validation = getBidIncrementValidation(entered, currentBid, basePrice, room);
+        const validation = getBidIncrementValidation(entered, currentBid, basePrice, increment);
         if (!validation.valid) {
-            setCustomError(`Enter ${formatInr(validation.minimum)} or a higher amount in exact ${formatInr(validation.increment)} increments from ${formatInr(validation.reference)}.`);
+            setCustomError(`Enter ${formatInr(validation.minimum)} or a higher amount in exact ${formatInr(customIncrement)} increments from ${formatInr(validation.reference)}.`);
             return;
         }
         if (entered > maxBid) {
@@ -113,8 +114,8 @@ export function BidConsole({
                         <p className="mt-1.5 text-[11px] text-muted-foreground">One bid per player · base {formatInr(basePrice)} · your ceiling {formatInr(maxBid)}</p>
                         {holdsAllowed > 0 ? (
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                                <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Holds used: {holdsUsed}/{holdsAllowed} · Remaining: {holdsRemaining} · 15s each</div>
-                                <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || room.status === "AUCTION_HELD" || !onUseHold} onClick={onUseHold}>HOLD</Button>
+                                <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
+                                <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
                             </div>
                         ) : null}
                     </>
@@ -134,8 +135,8 @@ export function BidConsole({
                 <p className="mt-1 text-[10.5px] font-medium text-primary">15-second late-bid extensions applied: {room.timer_extension_count}</p>
             ) : null}
 
-            <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Three individual quick bid cards" aria-live="polite">
-                {quickBidCards.map(({ card, amount: value }) => {
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5" aria-label="Three individual quick bid cards" aria-live="polite">
+                {quickBidCards.map(({ card, amount: value, increment: stepIncrement }) => {
                     const validNow = value >= nextMin && value <= maxBid;
                     const cannotBid = isSpectator || disabled || !validNow || pendingAmounts.has(value);
                     return (
@@ -147,7 +148,8 @@ export function BidConsole({
                             aria-label={`Bid ${formatInr(value)}`}
                             className="group min-w-0 rounded-xl border border-primary/40 bg-card px-2 py-4 text-center shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:border-primary hover:bg-primary/10 hover:shadow-md active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40"
                         >
-                            <span className="mb-1 block text-[9px] font-bold tracking-[0.16em] text-muted-foreground">QUICK BID {card}</span>
+                            <span className="mb-1 block text-[9px] font-bold tracking-[0.16em] text-muted-foreground">{card} INCREMENT</span>
+                            <span className="mb-1 block text-[10px] text-muted-foreground">+{formatInr(stepIncrement)}</span>
                             <span className="block text-xl font-black tabular-nums text-primary sm:text-2xl">{formatInr(value)}</span>
                             <span className="mt-1 block text-[10px] font-bold tracking-[0.12em] text-foreground">{pendingAmounts.has(value) ? "SUBMITTING…" : "PLACE BID"}</span>
                         </button>
@@ -183,9 +185,9 @@ export function BidConsole({
                             {pendingAmounts.has(Number(customAmount)) ? <Loader2 className="h-4 w-4 animate-spin" /> : "Submit Custom Bid"}
                         </Button>
                     </div>
-                    <p id="custom-bid-help" className="mt-1.5 text-[10.5px] text-muted-foreground">You may jump multiple increments. Amounts must increase from the latest accepted bid in exact {formatInr(increment)} steps.</p>
+                    <p id="custom-bid-help" className="mt-1.5 text-[10.5px] text-muted-foreground">You may jump multiple increments. Amounts must follow the configured {room?.bid_increment_mode === "fixed" ? "fixed" : "multiplier"} increment rules.</p>
                     {customError ? <p id="custom-bid-error" role="alert" className="mt-1.5 text-[11px] text-destructive">{customError}</p> : null}
-                    {!customError && customValidation && !customValidation.valid ? <p className="mt-1.5 text-[11px] text-destructive">Invalid amount. Minimum valid bid is {formatInr(customValidation.minimum)}; use exact increments of {formatInr(increment)}.</p> : null}
+                    {!customError && customValidation && !customValidation.valid ? <p className="mt-1.5 text-[11px] text-destructive">Invalid amount. Minimum valid bid is {formatInr(customValidation.minimum)}; follow the configured increment of {formatInr(customIncrement)}.</p> : null}
                     {!customError && customValidation?.valid ? <p className="mt-1.5 text-[11px] text-primary">Valid custom bid amount.</p> : null}
                 </div>
             ) : null}
@@ -195,8 +197,8 @@ export function BidConsole({
 
             {!isSpectator && holdsAllowed > 0 ? (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Holds used: {holdsUsed}/{holdsAllowed} · Remaining: {holdsRemaining} · 15s each</div>
-                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || room.status === "AUCTION_HELD" || !onUseHold} onClick={onUseHold}>HOLD</Button>
+                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> Auction hold: {holdsRemaining} of {holdsAllowed} remaining · {room.bidder_hold_seconds || 15}s each</div>
+                    <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>Use hold</Button>
                 </div>
             ) : null}
 
@@ -204,8 +206,7 @@ export function BidConsole({
             {!squadFull && nextMin > maxBid ? <p className="mt-2 text-[11px] text-destructive">Not enough purse left to bid and still fill your squad.</p> : null}
             {!me ? <p className="mt-2 text-[11px] text-muted-foreground">Join the room to bid.</p> : null}
             {isSpectator ? <p className="mt-2 text-[11px] text-muted-foreground">Spectator view — bidding is disabled.</p> : null}
-            {room.status === "AUCTION_HELD" ? <p className="mt-2 text-[11px] text-accent">HOLD active — {room.active_hold_by || "A participating team"} requested it. Bidding resumes in {Math.max(0, Math.ceil(holdRemaining / 1000))}s.</p> : null}
-            {holdsAllowed > 0 && holdsRemaining === 0 ? <p className="mt-2 text-[11px] text-muted-foreground">All holds for this player have been used.</p> : null}
+            {room.status === "AUCTION_HELD" ? <p className="mt-2 text-[11px] text-accent">Bidding is temporarily paused by an auction hold.</p> : null}
         </div>
     );
 }
