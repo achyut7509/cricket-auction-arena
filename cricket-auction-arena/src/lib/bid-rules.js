@@ -21,8 +21,10 @@ export function getRoomBidIncrement(room) {
         : [1];
     return getConfiguredBidIncrement(Number(base) * (multipliers[0] || 1));
 }
-export function getInitialOpenBidDeadline(serverNow) {
-    return Number(serverNow) + OPEN_BID_TIMER_SECONDS * 1000;
+export function getInitialOpenBidDeadline(serverNow, configuredSeconds = OPEN_BID_TIMER_SECONDS) {
+    const seconds = Number(configuredSeconds);
+    const safeSeconds = Number.isFinite(seconds) ? Math.min(120, Math.max(5, seconds)) : OPEN_BID_TIMER_SECONDS;
+    return Number(serverNow) + safeSeconds * 1000;
 }
 /** Convert a rupee amount to integer paise without floating-point arithmetic.
  * D1 currently stores/display amounts in whole rupees; using paise internally
@@ -186,17 +188,16 @@ export function isFinalRequiredSlot(minSquadSize, playersCount) {
     return Math.max(0, Number(minSquadSize || 0) - Number(playersCount || 0)) === 1;
 }
 
-/** Preserve the server deadline except for an accepted bid in the final window.
- * The final-window rule is deadline = acceptance time + 15 seconds (not the
- * previous deadline + 15 seconds). Rejected bids never call this helper.
+/** Resolve the next open-bid deadline after an accepted bid. Normal bids use
+ * the host's reset-after-bid duration; bids inside the final-window threshold
+ * use the configured anti-sniping duration instead. Rejected bids never call it.
  */
-export function getLotEndAfterBid(currentEndsAt, now, extensionSeconds = 15, thresholdSeconds = 15) {
+export function getLotEndAfterBid(currentEndsAt, now, resetSeconds = 10, finalWindowSeconds = 15) {
     const end = Number(currentEndsAt) || 0;
     const serverNow = Number(now) || 0;
     const remaining = end - serverNow;
-    const extension = Math.max(0, Number(extensionSeconds) || 0);
-    const thresholdMs = Math.max(0, Number(thresholdSeconds) || 0) * 1000;
-    return remaining > 0 && remaining <= thresholdMs && extension > 0
-        ? serverNow + extension * 1000
-        : end;
+    const reset = Math.min(120, Math.max(3, Number(resetSeconds) || 10));
+    const finalWindow = Math.min(120, Math.max(0, Number(finalWindowSeconds) || 0));
+    const inFinalWindow = remaining > 0 && finalWindow > 0 && remaining <= finalWindow * 1000;
+    return serverNow + (inFinalWindow ? finalWindow : reset) * 1000;
 }

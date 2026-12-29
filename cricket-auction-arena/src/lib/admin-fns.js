@@ -59,7 +59,7 @@ export const saveConfig = createServerFn({ method: "POST" })
     .middleware([requireUser])
     .validator(z.object({
         purse_limit: z.number().min(100).max(100000),
-        squad_size: z.number().min(5).max(15),
+        squad_size: z.number().int().min(1).max(15),
         reserve_players: z.number().min(0).max(200),
         max_bidders: z.number().min(2).max(10),
         bid_timer_seconds: z.number().min(5).max(120),

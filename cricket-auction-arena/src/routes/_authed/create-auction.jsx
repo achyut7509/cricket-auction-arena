@@ -214,13 +214,13 @@ function CreateAuctionPage() {
                     <SectionCard title="Purse and squad">
                         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                             <Field label="Purse per team"><Input type="number" value={form.purseLimit} onChange={(e) => set({ purseLimit: e.target.value })} /></Field>
-                            <Field label="Minimum required squad"><Input type="number" min={5} max={15} value={form.minSquadSize} onChange={(e) => set({ minSquadSize: e.target.value, squadSize: e.target.value })} /></Field>
-                            <Field label="Maximum squad size"><Input type="number" min={5} max={15} value={form.maxSquadSize} onChange={(e) => set({ maxSquadSize: e.target.value })} /></Field>
+                            <Field label="Minimum required squad"><Input type="number" min={1} max={15} value={form.minSquadSize} onChange={(e) => set({ minSquadSize: e.target.value, squadSize: e.target.value })} /></Field>
+                            <Field label="Maximum squad size"><Input type="number" min={1} max={15} value={form.maxSquadSize} onChange={(e) => set({ maxSquadSize: e.target.value })} /></Field>
                             <Field label="Max bidders"><Input type="number" min={2} max={10} value={form.maxBidders} onChange={(e) => set({ maxBidders: e.target.value })} /></Field>
                             <Field label="Reserve players"><Input type="number" value={form.reservePlayers} onChange={(e) => set({ reservePlayers: e.target.value })} /></Field>
                             <Field label="Minimum player price"><Input type="number" value={form.minPlayerPrice} onChange={(e) => set({ minPlayerPrice: e.target.value })} /></Field>
-                            <Field label={form.auctionType === "open" ? "Initial open-bid timer (60 seconds)" : "Sealed timer (seconds)"}><Input type="number" value={form.bidTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /></Field>
-                            <Field label="Reset after bid (legacy setting)"><Input type="number" value={form.resetTimerSeconds} disabled={form.auctionType === "open"} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /></Field>
+                            <Field label={form.auctionType === "open" ? "Initial open-bid timer (seconds)" : "Sealed timer (seconds)"}><Input type="number" min={5} max={120} value={form.bidTimerSeconds} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /></Field>
+                            <Field label="Reset after each accepted bid (seconds)"><Input type="number" min={3} max={120} value={form.resetTimerSeconds} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /><p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, each accepted bid resets the clock to this value. A bid in the final-window threshold uses the final-window reset below.</p></Field>
                             <Field label="Sealed window (seconds)"><Input type="number" value={form.sealedDurationSeconds} onChange={(e) => set({ sealedDurationSeconds: e.target.value })} /></Field>
                             <Field label="Bid increment method">
                                 <Select value={form.bidIncrementMode} onValueChange={(value) => set({ bidIncrementMode: value })}>

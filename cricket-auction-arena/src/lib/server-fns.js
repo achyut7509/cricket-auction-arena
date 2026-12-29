@@ -170,12 +170,12 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
 }
 
 async function openLot(db, room, player, shouldBroadcast = true) {
-    // Open-bid lots always begin with the full 60-second clock. The 15-second
-    // anti-sniping window is applied only after an accepted bid in the final window.
+    // Open-bid lots use the host-configured initial timer. Accepted bids reset
+    // the clock using reset_timer_seconds, with the final-window override below.
     const serverNow = Date.now();
     const deadline = room.auction_type === "sealed"
         ? serverNow + (room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds) * 1000
-        : getInitialOpenBidDeadline(serverNow);
+        : getInitialOpenBidDeadline(serverNow, room.bid_timer_seconds || DEFAULTS.bidTimerSeconds);
     const patch = {
         lot_started_at: serverNow,
         timer_state: "running",
@@ -213,9 +213,9 @@ export const createRoom = createServerFn({ method: "POST" })
         auctionType: z.enum(["open", "sealed"]),
         visibility: z.enum(["private", "public"]).default("private"),
         purseLimit: z.number().min(100).max(100000),
-        squadSize: z.number().min(5).max(15),
-        minSquadSize: z.number().int().min(5).max(15).optional(),
-        maxSquadSize: z.number().int().min(5).max(15).optional(),
+        squadSize: z.number().int().min(1).max(15),
+        minSquadSize: z.number().int().min(1).max(15).optional(),
+        maxSquadSize: z.number().int().min(1).max(15).optional(),
         reservePlayers: z.number().min(0).max(200),
         maxBidders: z.number().min(2).max(10),
         bidTimerSeconds: z.number().min(5).max(120),
@@ -319,7 +319,7 @@ export const createRoom = createServerFn({ method: "POST" })
             max_squad_size: maxSquadSize,
             reserve_players: data.reservePlayers,
             pool_size: poolRows.length,
-            bid_timer_seconds: data.auctionType === "open" ? 60 : data.bidTimerSeconds,
+            bid_timer_seconds: data.bidTimerSeconds,
             reset_timer_seconds: data.resetTimerSeconds,
             sealed_duration_seconds: data.sealedDurationSeconds,
             min_player_price: data.minPlayerPrice,
@@ -329,7 +329,7 @@ export const createRoom = createServerFn({ method: "POST" })
             fixed_bid_increment: data.fixedBidIncrement,
             allowed_bid_multipliers: [...new Set(data.allowedBidMultipliers)].sort((a, b) => a - b),
             all_in_enabled: data.allInEnabled,
-            countdown_extension_seconds: data.auctionType === "open" ? 15 : data.countdownExtensionSeconds,
+            countdown_extension_seconds: data.countdownExtensionSeconds,
             custom_bidding_enabled: data.customBiddingEnabled,
             flexible_custom_bidding: data.flexibleCustomBidding,
             minimum_custom_bid_increment: data.minimumCustomBidIncrement,
@@ -550,7 +550,7 @@ export const getRoomState = createServerFn({ method: "POST" })
         if (!room) return { ok: false, error: "Room not found." };
 
         // Repair legacy active lots whose deadline was persisted in epoch seconds.
-        // If an active, never-bid lot has no deadline, start one fresh 60s clock
+        // If an active lot has no deadline, recover it using its saved initial timer
         // exactly once using the room CAS; never restart a lot that already has bids.
         if (room.status === "AUCTION_LIVE" && ["live", "sealed"].includes(room.current_lot_status)) {
             const storedDeadline = Number(room.lot_ends_at || 0);
@@ -568,7 +568,7 @@ export const getRoomState = createServerFn({ method: "POST" })
                 timerPatch = {
                     lot_ends_at: room.auction_type === "sealed"
                         ? serverNow + Math.max(1, Number(room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds)) * 1000
-                        : getInitialOpenBidDeadline(serverNow),
+                        : getInitialOpenBidDeadline(serverNow, room.bid_timer_seconds || DEFAULTS.bidTimerSeconds),
                     lot_started_at: Number(room.lot_started_at || serverNow),
                     timer_state: "running",
                 };

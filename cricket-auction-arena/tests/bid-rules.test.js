@@ -62,27 +62,29 @@ test("All-In is available only on the final mandatory squad slot", () => {
     assert.equal(isFinalRequiredSlot(11, 11), false);
 });
 
-test("each open-bid lot starts with a server deadline exactly 60 seconds ahead", () => {
+test("open-bid lots use the host-configured initial timer", () => {
     assert.equal(OPEN_BID_TIMER_SECONDS, 60);
     assert.equal(getInitialOpenBidDeadline(1_000), 61_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 45), 46_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 5), 6_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 120), 121_000);
+    assert.equal(getInitialOpenBidDeadline(1_000, 1), 6_000);
 });
 
-test("bids at 55, 48, 40, 30, 20 and 16 seconds remaining never reset the original deadline", () => {
+test("accepted bids reset to the configured duration outside the final window", () => {
     const end = 60_000;
     for (const remainingSeconds of [55, 48, 40, 30, 20, 16]) {
         const acceptedAt = end - remainingSeconds * 1000;
-        assert.equal(getLotEndAfterBid(end, acceptedAt, 15, 15), end, `${remainingSeconds}s remaining`);
+        assert.equal(getLotEndAfterBid(end, acceptedAt, 12, 15), acceptedAt + 12_000, `${remainingSeconds}s remaining`);
     }
 });
 
-test("a bid in the final 15 seconds resets the deadline to acceptance time plus 15 seconds", () => {
+test("accepted bids in the configured final window use the final-window duration", () => {
     const end = 60_000;
-    assert.equal(getLotEndAfterBid(end, 45_000, 15, 15), 60_000, "exactly 15s remaining gives a 15s deadline");
-    assert.equal(getLotEndAfterBid(end, 46_000, 15, 15), 61_000, "14s remaining resets to now + 15s");
-    assert.equal(getLotEndAfterBid(end, 57_000, 15, 15), 72_000, "3s remaining resets to now + 15s");
-    assert.equal(getLotEndAfterBid(72_000, 60_000, 15, 15), 75_000, "a subsequent late bid resets again to now + 15s");
-    assert.equal(getLotEndAfterBid(72_000, 56_000, 15, 15), 72_000, "more than 15s remaining does not extend");
-    assert.equal(getLotEndAfterBid(72_000, 72_000, 15, 15), 72_000, "expired lot does not extend");
+    assert.equal(getLotEndAfterBid(end, 45_000, 12, 15), 60_000, "exactly 15s remaining resets to 15s");
+    assert.equal(getLotEndAfterBid(end, 46_000, 12, 15), 61_000, "14s remaining resets to 15s");
+    assert.equal(getLotEndAfterBid(end, 57_000, 12, 15), 72_000, "3s remaining resets to 15s");
+    assert.equal(getLotEndAfterBid(end, 30_000, 12, 0), 42_000, "zero disables final-window override");
 });
 
 
@@ -99,16 +101,12 @@ test("continuous bidding accepts repeated teams whenever they are no longer cons
     assert.equal(current, 40);
 });
 
-test("timer extension is unchanged above 15 seconds and resets to acceptance time plus 15 seconds in final window", () => {
+test("configured reset and anti-sniping timers are independently applied", () => {
     const originalDeadline = 60_000;
-    assert.equal(getLotEndAfterBid(originalDeadline, 12_000, 15, 15), originalDeadline); // 48s remain
-    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 15, 15), originalDeadline); // 30s remain
-    assert.equal(getLotEndAfterBid(originalDeadline, 40_000, 15, 15), originalDeadline); // 20s remain
-    assert.equal(getLotEndAfterBid(originalDeadline, 44_000, 15, 15), originalDeadline); // 16s remain
-    const firstExtension = getLotEndAfterBid(originalDeadline, 45_000, 15, 15);
-    assert.equal(firstExtension, 60_000);
-    assert.equal(getLotEndAfterBid(firstExtension, 51_000, 15, 15), 66_000);
-    assert.equal(getLotEndAfterBid(66_000, 60_000, 15, 15), 75_000);
+    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 8, 15), 38_000);
+    assert.equal(getLotEndAfterBid(originalDeadline, 45_000, 8, 15), 60_000);
+    assert.equal(getLotEndAfterBid(originalDeadline, 51_000, 8, 15), 66_000);
+    assert.equal(getLotEndAfterBid(66_000, 60_000, 8, 15), 75_000);
 });
 
 test("increment validation is relative to the latest reference, not zero", () => {

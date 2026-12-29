@@ -1,3 +1,4 @@
+import { getLotEndAfterBid } from "@/lib/bid-rules";
 import { env } from 'cloudflare:workers';
 
 const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','TeamSquad','User'];
@@ -162,14 +163,17 @@ export function entityStore(database = null) {
         const storedDeadline = Number(old.lot_ends_at || 0);
         const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
         const remainingAtAcceptance = previousDeadline - acceptanceNow;
-        const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance <= 15_000;
+        const finalWindowSeconds = Math.min(120, Math.max(0, Number(old.countdown_extension_seconds ?? 15)));
+        const resetSeconds = Math.min(120, Math.max(3, Number(old.reset_timer_seconds ?? 10)));
+        const extendFinalWindow = remainingAtAcceptance > 0 && finalWindowSeconds > 0
+          && remainingAtAcceptance <= finalWindowSeconds * 1000;
         const merged = {
           ...old,
           ...patch,
-          // The D1 transaction owns the authoritative extension decision. A bid
-          // above 15s preserves the original deadline; a valid bid in the final
-          // 15 seconds moves the deadline to acceptance time + 15 seconds.
-          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
+          // Every accepted open bid resets the clock to the host's configured
+          // reset duration. A bid inside the final-window threshold instead
+          // receives the configured final-window duration (anti-sniping).
+          lot_ends_at: getLotEndAfterBid(previousDeadline, acceptanceNow, resetSeconds, finalWindowSeconds),
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
           lot_seq: Number(expectedLotSeq) + 1,
