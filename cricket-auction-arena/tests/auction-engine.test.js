@@ -120,7 +120,7 @@ test("force-end authorization is independent of auction lifecycle and squad comp
 });
 
 
-test("force-end server path bypasses squad checks and never rewrites player-pool statuses", async () => {
+test("normal completion server path validates squads and never rewrites player-pool statuses", async () => {
     const fs = await import("node:fs/promises");
     const source = await fs.readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
     const start = source.indexOf('export const finalizeAuction = createServerFn');
@@ -128,7 +128,10 @@ test("force-end server path bypasses squad checks and never rewrites player-pool
     const handler = source.slice(start, end);
     assert.ok(start >= 0 && end > start, "finalizeAuction handler should exist");
     assert.match(handler, /canForceEndAuction\(room, context\.user\)/);
-    assert.doesNotMatch(handler, /min_squad_size|minimumRequired|incompleteTeams/);
+    assert.match(handler, /min_squad_size/);
+    assert.match(handler, /summarizeSquadCompletion/);
+    assert.match(handler, /UNSOLD_ROUND_AVAILABLE/);
+    assert.match(handler, /SQUADS_INCOMPLETE/);
     assert.doesNotMatch(handler, /AuctionPlayerPool\.(?:update|bulkUpdate|create)/);
     assert.match(handler, /status: "AUCTION_COMPLETED"/);
     assert.match(handler, /timer_state: "stopped"/);
