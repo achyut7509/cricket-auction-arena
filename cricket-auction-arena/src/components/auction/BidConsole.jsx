@@ -45,16 +45,20 @@ export function BidConsole({
         ? getBidIncrementValidation(Number(customAmount), currentBid, basePrice, customIncrement)
         : null;
 
-    const squadFull = me ? (me.players_count || 0) >= room.squad_size : false;
+    const squadLimit = Number(room?.max_squad_size || room?.squad_size || 0);
+    const squadFull = !!me && squadLimit > 0 && Number(me.players_count || 0) >= squadLimit;
     const leading = me && room?.current_high_bidder_id === me.id;
     const isSpectator = me?.is_spectator || me?.participant_role === "spectator";
-    const timerStarted = Number(room?.lot_ends_at || 0) > 0;
-    const closed = !isLive || !timerStarted || remaining <= 0 || holdActive;
-    const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
     const holdState = calculateBidderHoldState(room || {});
     const holdsAllowed = holdState.maximum;
     const holdsRemaining = holdState.remaining;
+    // Derive hold state before calculating whether bidding is closed. The old
+    // declaration order read holdActive in the temporal dead zone and crashed
+    // the first live-lot render after Start Auction.
     const holdActive = holdState.active || Number(room?.hold_ends_at || 0) > Date.now();
+    const timerStarted = Number(room?.lot_ends_at || 0) > 0;
+    const closed = !isLive || !timerStarted || remaining <= 0 || holdActive;
+    const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
         const bidAmount = Math.round(Number(value));
