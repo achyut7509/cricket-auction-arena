@@ -88,3 +88,56 @@ export function canDeleteCompletedAuction(room, user) {
     const completed = ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"];
     return String(room.created_by) === String(user.id) && completed.includes(String(room.status || "").toUpperCase());
 }
+
+
+/** Super administrators can delete any room; creators retain completed-only deletion. */
+export function canDeleteAuction(room, user) {
+    if (!room || !user?.id) return false;
+    if (String(user.role || "").toUpperCase() === "GLOBAL_SUPER_ADMIN") return true;
+    return canDeleteCompletedAuction(room, user);
+}
+
+
+/** Only the immutable auction creator or Global Super Admin may force-end an auction. */
+export function canForceEndAuction(room, user) {
+    if (!room || !user?.id) return false;
+    return String(room.created_by || '') === String(user.id)
+        || String(user.role || '').toUpperCase() === 'GLOBAL_SUPER_ADMIN';
+}
+
+/** Count persisted squad rows per bidder and return strict minimum-squad gaps. */
+export function summarizeSquadCompletion(teams = [], squadRows = [], minimumSquad = 0, maximumSquad = minimumSquad) {
+    const counts = new Map();
+    for (const row of squadRows || []) {
+        const key = String(row.participant_id || "");
+        if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const minimum = Math.max(0, Number(minimumSquad) || 0);
+    const maximum = Math.max(minimum, Number(maximumSquad) || minimum);
+    const summary = (teams || []).filter((team) => !team.is_spectator && team.participant_role !== "spectator").map((team) => {
+        const count = counts.get(String(team.id)) || 0;
+        return {
+            participantId: team.id,
+            team: team.team_name || team.display_name || "Team",
+            count,
+            required: minimum,
+            missing: Math.max(0, minimum - count),
+            slots: Math.max(0, maximum - count),
+            purse: Math.max(0, Number(team.purse_remaining) || 0),
+        };
+    });
+    return { teams: summary, incomplete: summary.filter((team) => team.missing > 0), complete: summary.filter((team) => team.missing === 0) };
+}
+
+/** Server completion policy: unsold round first, then strict squad validation. */
+export function evaluateAuctionCompletion({ incompleteTeams = [], unsoldCount = 0, unprocessedCount = 0, activeLot = false, unsoldRoundStarted = false, alreadyCompleted = false } = {}) {
+    if (alreadyCompleted) return { action: "complete" };
+    if (incompleteTeams.length) {
+        if (Number(unprocessedCount) > 0) return { action: "continue_auction" };
+        if (!unsoldRoundStarted && Number(unsoldCount) > 0) return { action: "conduct_unsold_auction" };
+        return { action: "blocked_incomplete_squads" };
+    }
+    if (Number(unprocessedCount) > 0) return { action: "continue_auction" };
+    if (activeLot) return { action: "close_active_lot" };
+    return { action: "complete" };
+}

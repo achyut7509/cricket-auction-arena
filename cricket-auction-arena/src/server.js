@@ -8,7 +8,7 @@ const handler = createStartHandler({ handler: defaultStreamHandler });
 
 // Bump this identifier for every production repair so the deployed Worker can
 // be distinguished from stale Cloudflare deployments and cached frontend builds.
-export const AUCTION_BUILD_ID = '2026-12-28-live-bid-cards-timer-r3';
+export const AUCTION_BUILD_ID = '2026-12-29-unsold-auction-r1';
 
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), {
@@ -24,7 +24,7 @@ function realtimeRoomState(room) {
         'current_lot_name', 'current_lot_base', 'current_high_bid', 'current_high_bidder_id',
         'current_high_bidder_name', 'bid_count', 'lot_ends_at', 'hold_ends_at', 'paused_remaining',
         'auction_version', 'lot_seq', 'sold_count', 'unsold_count', 'pool_size', 'event_sequence',
-        'last_bid_extended_at', 'timer_extension_count', 'base_bid_increment', 'minimum_custom_bid_increment', 'bid_increment', 'custom_bidding_enabled', 'unsold_round_started',
+        'last_bid_extended_at', 'timer_extension_count', 'base_bid_increment', 'minimum_custom_bid_increment', 'bid_increment', 'custom_bidding_enabled', 'unsold_round_started', 'auction_round', 'first_round_sold_count', 'second_round_sold_count', 'unsold_round_total',
         'last_sold_name', 'last_sold_price', 'last_sold_to',
     ];
     return Object.fromEntries(fields.filter((key) => room[key] !== undefined).map((key) => [key, room[key]]));
@@ -38,8 +38,16 @@ export default {
                 app: 'Cricket Auction Arena',
                 build: AUCTION_BUILD_ID,
                 worker: AUCTION_BUILD_ID,
-                timestamp: '2026-12-28',
+                timestamp: '2026-12-29',
             });
+        }
+        if (url.pathname === '/api/admin/live') {
+            if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json({ ok: false, error: 'WebSocket upgrade required.' }, 426);
+            const user = await getCurrentUser(request);
+            if (!user || user.role !== 'GLOBAL_SUPER_ADMIN') return json({ ok: false, error: 'Global Super Admin access required.' }, user ? 403 : 401);
+            if (!workerEnv.ROOMS) return json({ ok: false, error: 'Live admin dashboard is not configured.' }, 503);
+            const stub = workerEnv.ROOMS.get(workerEnv.ROOMS.idFromName('GLOBAL_ADMIN_DASHBOARD'));
+            return stub.fetch(request);
         }
         const match = url.pathname.match(/^\/api\/rooms\/([A-Z0-9]{4,12})\/live$/i);
         if (match) {
@@ -60,7 +68,7 @@ export default {
                 return json({ ok: false, error: 'This auction is no longer available.' }, 410);
             }
 
-            const isController = user.role === 'host' || user.role === 'admin'
+            const isController = user.role === 'GLOBAL_SUPER_ADMIN'
                 || room.host_user_id === user.id || room.created_by === user.id;
             const participant = await workerEnv.DB.prepare(
                 `SELECT id, data FROM entity_auctionparticipant WHERE json_extract(data, '$.room_id') = ? AND json_extract(data, '$.user_id') = ? LIMIT 1`,
@@ -103,12 +111,14 @@ export class RoomRealtimeDurableObject {
             } else if (room && (room.status !== 'AUCTION_LIVE' || !['live', 'sealed'].includes(room.current_lot_status))) {
                 await this.state.storage.deleteAlarm();
             }
+            if (['auction-terminated', 'room-deleted'].includes(payload.type)) await this.state.storage.deleteAlarm();
             const message = JSON.stringify(payload);
             let delivered = 0;
             for (const socket of this.state.getWebSockets()) {
                 try {
                     socket.send(message);
                     delivered += 1;
+                    if (['auction-terminated', 'room-deleted'].includes(payload.type)) socket.close(4001, payload.type === 'auction-terminated' ? 'Auction deleted by Super Admin' : 'Auction deleted');
                 } catch {
                     try { socket.close(1011, 'Broadcast failed'); } catch { /* already closed */ }
                 }

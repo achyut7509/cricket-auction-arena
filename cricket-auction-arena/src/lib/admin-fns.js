@@ -3,14 +3,14 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 
 async function requireAdmin(context) {
-    if (context.user.role !== "admin") {
+    if (context.user.role !== "admin" && context.user.role !== "GLOBAL_SUPER_ADMIN") {
         throw Object.assign(new Error("Administrator access required"), { status: 403 });
     }
     return context.user;
 }
 
 async function requirePlayerManager(context) {
-    if (context.user.role !== "admin" && context.user.role !== "host") {
+    if (context.user.role !== "admin" && context.user.role !== "GLOBAL_SUPER_ADMIN") {
         throw Object.assign(new Error("Player management access required"), { status: 403 });
     }
     return context.user;
