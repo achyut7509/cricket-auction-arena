@@ -1,11 +1,16 @@
-import { createServerFn } from "@tanstack/react-start";
+import { createServerFn, createServerOnlyFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
-import { publishRoomUpdate, permanentlyDeleteCompletedAuction } from "@/lib/db.server";
 import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteCompletedAuction } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
+const publishRoomUpdate = createServerOnlyFn(async (...args) => {
+    // Keep the Cloudflare/D1 module inside a server-only execution boundary.
+    const { publishRoomUpdate: publish } = await import("@/lib/db.server");
+    return publish(...args);
+});
+
 const DEFAULTS = {
     bidTimerSeconds: 60,
     resetTimerSeconds: 10,
@@ -1810,6 +1815,7 @@ export const deleteAuction = createServerFn({ method: "POST" })
             deletion_reason: data.reason, previous_status: room.status,
         };
         // Audit is retained separately; all auction-scoped operational records are deleted atomically.
+        const { permanentlyDeleteCompletedAuction } = await import("@/lib/db.server");
         await permanentlyDeleteCompletedAuction(room.id, audit);
         return { ok: true, auctionId: room.id, deletedAt: audit.deleted_at };
     });
