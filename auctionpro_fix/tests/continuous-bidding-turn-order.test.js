@@ -1,28 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isSameBiddingTeam, normalizeBidTeamKey } from '../src/lib/bid-rules.js';
 import { readFileSync } from 'node:fs';
 
 const serverFns = readFileSync(new URL('../src/lib/server-fns.js', import.meta.url), 'utf8');
 const dbServer = readFileSync(new URL('../src/lib/db.server.js', import.meta.url), 'utf8');
+const bidConsole = readFileSync(new URL('../src/components/auction/BidConsole.jsx', import.meta.url), 'utf8');
 
-test('a bidder cannot bid twice consecutively on the same live lot', () => {
-  assert.match(serverFns, /String\(room\.current_high_bidder_id \|\| ''\) === String\(me\.id\)/);
-  assert.match(serverFns, /code: 'WAITING_FOR_OTHER_TEAM'/);
-  assert.match(serverFns, /Another team must place a bid before your team can bid again\./);
+test('team identity is normalized consistently, including case and whitespace', () => {
+  assert.equal(normalizeBidTeamKey('  Team   A  '), 'team a');
+  assert.equal(isSameBiddingTeam('Team A', ' team a '), true);
+  assert.equal(isSameBiddingTeam('Team A', 'Team B'), false);
 });
 
-test('the no-consecutive-bid rule is enforced atomically in the D1 room update', () => {
+test('a participant cannot bid twice consecutively even if their team label changes', () => {
+  assert.equal(isSameBiddingTeam('Team A', 'Team B', 'participant-1', 'participant-1'), true);
+});
+
+test('same team cannot bid twice consecutively, including a second login for that team', () => {
+  assert.equal(isSameBiddingTeam('Team A', 'Team A', 'participant-1', 'participant-2'), true);
+  assert.equal(isSameBiddingTeam('Team A', 'Team B', 'participant-1', 'participant-2'), false);
+});
+
+test('accepted sequence A, B, A, D, A is permitted while A, A is rejected', () => {
+  const sequence = ['A', 'B', 'A', 'D', 'A'];
+  let last = '';
+  for (const team of sequence) {
+    assert.equal(isSameBiddingTeam(last, team), false, `${team} should be allowed after ${last}`);
+    last = team;
+  }
+  assert.equal(isSameBiddingTeam('A', 'A'), true);
+});
+
+test('server validates the team turn before attempting an atomic bid write', () => {
+  assert.match(serverFns, /isSameBiddingTeam\(room\.current_high_bidder_name, me\.team_name, room\.current_high_bidder_id, me\.id\)/);
+  assert.match(serverFns, /code: 'WAITING_FOR_OTHER_TEAM'/);
+  assert.match(serverFns, /current_high_bidder_team_key: normalizeBidTeamKey\(me\.team_name\)/);
+});
+
+test('D1 compare-and-swap repeats participant and team turn guards atomically', () => {
   assert.ok(dbServer.includes("COALESCE(json_extract(data, '$.current_high_bidder_id'), '')<>?"));
+  assert.ok(dbServer.includes("COALESCE(json_extract(data, '$.current_high_bidder_team_key'), lower(trim(COALESCE(json_extract(data, '$.current_high_bidder_name'),''))))<>?"));
   assert.match(dbServer, /String\(bidderParticipantId\)/);
 });
 
-test('the accepted sequence A, B, A, D, A is permitted while A, A is rejected', () => {
-  const mayBid = (lastBidder, bidder) => lastBidder !== bidder;
-  const sequence = ['A', 'B', 'A', 'D', 'A'];
-  let last = '';
-  for (const bidder of sequence) {
-    assert.equal(mayBid(last, bidder), true);
-    last = bidder;
-  }
-  assert.equal(mayBid('A', 'A'), false);
+test('bid controls identify the current leading team, not only one login ID', () => {
+  assert.match(bidConsole, /isSameBiddingTeam\(room\?\.current_high_bidder_name, me\.team_name/);
+});
+
+test('rejected bids do not write a new lot deadline', () => {
+  const atomic = dbServer.slice(dbServer.indexOf('async atomicPlaceBid'), dbServer.indexOf('async delete(id)', dbServer.indexOf('async atomicPlaceBid')));
+  assert.match(atomic, /UPDATE entity_auctionroom SET data=\?,updated_date=\?/);
+  assert.match(atomic, /AND COALESCE\(CAST\(json_extract\(data, '\$\.lot_ends_at'\) AS INTEGER\),0\)>\?/);
+  assert.match(atomic, /const results = await D\.batch\(\[update, insert, markPreviousOutbid\]\)/);
 });

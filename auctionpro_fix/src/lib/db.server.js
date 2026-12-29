@@ -161,7 +161,7 @@ export function entityStore(database = null) {
         if (Number(result?.meta?.changes || 0) !== 1) return null;
         return { id, ...merged, created_date: old.created_date, updated_date: now };
       },
-      async atomicPlaceBid(roomId, expectedLotSeq, patch, bid, bidderParticipantId = "") {
+      async atomicPlaceBid(roomId, expectedLotSeq, patch, bid, bidderParticipantId = "", bidderTeamKey = "") {
         if (name !== 'AuctionRoom') throw new Error('Atomic bid writes are only available on AuctionRoom');
         await ensureEntityTable(D, 'entity_auctionroom');
         await ensureEntityTable(D, 'entity_auctionbid');
@@ -202,12 +202,13 @@ export function entityStore(database = null) {
             AND json_extract(data, '$.current_lot_status')='live'
             AND COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)>?
             AND COALESCE(json_extract(data, '$.current_high_bidder_id'), '')<>?
+            AND COALESCE(json_extract(data, '$.current_high_bidder_team_key'), lower(trim(COALESCE(json_extract(data, '$.current_high_bidder_name'),''))))<>?
             AND NOT EXISTS (
               SELECT 1 FROM entity_auctionbid b
               WHERE json_extract(b.data, '$.room_id')=?
                 AND json_extract(b.data, '$.idempotency_key')=?
             )`)
-          .bind(json(merged), nowIso, String(roomId), Number(expectedLotSeq) || 0, Number(old.auction_version || 0), nowMs, String(bidderParticipantId), String(roomId), String(bid.idempotency_key));
+          .bind(json(merged), nowIso, String(roomId), Number(expectedLotSeq) || 0, Number(old.auction_version || 0), nowMs, String(bidderParticipantId), String(bidderTeamKey), String(roomId), String(bid.idempotency_key));
         const insert = D.prepare(`INSERT INTO entity_auctionbid(id,data,created_date,updated_date)
           SELECT ?,?,?,?
           WHERE EXISTS (

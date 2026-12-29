@@ -3,7 +3,7 @@ import { CheckCircle2, Clock3, Loader2, Lock, Timer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { getBidIncrementValidation, getNextMinimumBid, getQuickBidCards, getRoomBidIncrement } from "@/lib/bid-rules";
+import { getBidIncrementValidation, getNextMinimumBid, getQuickBidCards, getRoomBidIncrement, isSameBiddingTeam } from "@/lib/bid-rules";
 import { calculateBidderHoldState } from "@/lib/auction-calculations";
 
 function newKey() {
@@ -46,7 +46,7 @@ export function BidConsole({
         : null;
 
     const squadFull = me ? (me.players_count || 0) >= room.squad_size : false;
-    const leading = me && room?.current_high_bidder_id === me.id;
+    const leading = me && isSameBiddingTeam(room?.current_high_bidder_name, me.team_name, room?.current_high_bidder_id, me.id);
     const isSpectator = me?.is_spectator || me?.participant_role === "spectator";
     const timerStarted = Number(room?.lot_ends_at || 0) > 0;
     const holdState = calculateBidderHoldState(room || {});
@@ -56,7 +56,7 @@ export function BidConsole({
     // const earlier triggers a temporal-dead-zone runtime error in production.
     const holdActive = holdState.active || Number(room?.hold_ends_at || 0) > Date.now();
     const closed = !isLive || !timerStarted || remaining <= 0 || holdActive;
-    const disabled = !me || isSpectator || squadFull || closed || nextMin > maxBid;
+    const disabled = !me || isSpectator || squadFull || closed || leading || nextMin > maxBid;
 
     const submitAmount = async (value, allIn = false, customBid = false) => {
         const bidAmount = Math.round(Number(value));

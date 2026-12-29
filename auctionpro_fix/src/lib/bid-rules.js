@@ -2,6 +2,20 @@
 export const OPEN_BID_TIMER_SECONDS = 60;
 export const FINAL_BID_WINDOW_SECONDS = 15;
 
+/** Stable, case-insensitive identity for a bidding team. Participant IDs identify
+ * individual logins; team names identify the team whose turn is being enforced. */
+export function normalizeBidTeamKey(teamName) {
+    return String(teamName ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("en");
+}
+
+export function isSameBiddingTeam(previousTeamName, nextTeamName, previousParticipantId = "", nextParticipantId = "") {
+    const previousKey = normalizeBidTeamKey(previousTeamName);
+    const nextKey = normalizeBidTeamKey(nextTeamName);
+    if (previousParticipantId && nextParticipantId
+        && String(previousParticipantId) === String(nextParticipantId)) return true;
+    return Boolean(previousKey && nextKey && previousKey === nextKey);
+}
+
 /** Normalize persisted epoch timestamps. Older deployments occasionally stored
  * epoch seconds while current Workers use epoch milliseconds. */
 export function normalizeEpochMilliseconds(value) {

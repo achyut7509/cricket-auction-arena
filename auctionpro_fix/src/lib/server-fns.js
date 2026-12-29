@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
+import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds, normalizeBidTeamKey, isSameBiddingTeam } from "@/lib/bid-rules";
 import { createServerOnlyFn } from "@tanstack/react-start";
 
 // Keep database implementation out of the browser graph. These server-only
@@ -1036,7 +1036,7 @@ export const placeBid = createServerFn({ method: 'POST' })
             // Enforce turn-taking on the authoritative server snapshot. A team
             // may bid again only after a different participant has been accepted.
             // The atomic room update below repeats this guard in SQL to close races.
-            if (String(room.current_high_bidder_id || '') === String(me.id)) {
+            if (isSameBiddingTeam(room.current_high_bidder_name, me.team_name, room.current_high_bidder_id, me.id)) {
                 return {
                     ok: false,
                     code: 'WAITING_FOR_OTHER_TEAM',
@@ -1128,10 +1128,11 @@ export const placeBid = createServerFn({ method: 'POST' })
                 current_high_bid: acceptedAmount,
                 current_high_bidder_id: me.id,
                 current_high_bidder_name: me.team_name,
+                current_high_bidder_team_key: normalizeBidTeamKey(me.team_name),
                 bid_count: (room.bid_count || 0) + 1,
                 recent_bids: recent,
                 last_bid_idempotency_key: data.idempotencyKey,
-            }, acceptedBidRow, me.id);
+            }, acceptedBidRow, me.id, normalizeBidTeamKey(me.team_name));
             if (updated) break;
             room = await loadRoom(db, data.roomCode);
             if (!room) return { ok: false, error: 'Auction room is no longer available.' };
