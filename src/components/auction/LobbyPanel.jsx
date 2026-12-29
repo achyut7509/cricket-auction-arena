@@ -6,8 +6,8 @@ import { StatusPill } from "@/components/common/Badges";
 export function LobbyPanel({ room, participants, me, isHost, onStart, onLeave, busy }) {
     const [copied, setCopied] = useState("");
     const link = typeof window !== "undefined" ? `${window.location.origin}/room/${room.room_code}` : "";
-    const bidderCount = (participants || []).filter((p) => p.participant_role !== "spectator" && !p.is_spectator).length;
-    const spectatorCount = (participants || []).filter((p) => p.participant_role === "spectator" || p.is_spectator).length;
+    const bidderCount = Number(room.bidder_count ?? (participants || []).filter((p) => p.participant_role !== "spectator" && !p.is_spectator).length);
+    const spectatorCount = Number(room.spectator_count ?? (participants || []).filter((p) => p.participant_role === "spectator" || p.is_spectator).length);
 
     const copy = async (value, label) => {
         try {
@@ -52,7 +52,7 @@ export function LobbyPanel({ room, participants, me, isHost, onStart, onLeave, b
                     <div><dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Room</dt><dd className="mt-0.5">{room.description || "Host-managed player pool"}</dd></div>
                     <div><dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Mode</dt><dd className="mt-0.5 capitalize">{room.auction_type} bidding</dd></div>
                     <div><dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Purse</dt><dd className="mt-0.5 num">{room.purse_limit} credits</dd></div>
-                    <div><dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Squad</dt><dd className="mt-0.5 num">{room.squad_size} players</dd></div>
+                    <div><dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Squad</dt><dd className="mt-0.5 num">{room.min_squad_size || room.squad_size}–{room.max_squad_size || room.squad_size} players</dd></div>
                 </dl>
 
                 <div className="mt-5 flex flex-wrap gap-2">

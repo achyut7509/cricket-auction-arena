@@ -74,6 +74,9 @@ async function ensureDatabaseSchema(D) {
       )`).run();
       await D.prepare(`CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table}(created_date)`).run();
     }
+    await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_auctionbid_idempotency_unique_idx
+      ON entity_auctionbid(json_extract(data, '$.room_id'), json_extract(data, '$.idempotency_key'))
+      WHERE json_extract(data, '$.idempotency_key') IS NOT NULL AND json_extract(data, '$.idempotency_key') != ''`).run();
   })().catch((error) => { schemaReady = undefined; throw error; });
   return schemaReady;
 }
@@ -89,6 +92,11 @@ async function ensureEntityTable(D, table) {
         updated_date TEXT NOT NULL
       )`).run();
       await D.prepare(`CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table}(created_date)`).run();
+      if (table === 'entity_auctionbid') {
+        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_auctionbid_idempotency_unique_idx
+          ON entity_auctionbid(json_extract(data, '$.room_id'), json_extract(data, '$.idempotency_key'))
+          WHERE json_extract(data, '$.idempotency_key') IS NOT NULL AND json_extract(data, '$.idempotency_key') != ''`).run();
+      }
     })().catch((error) => { entitySchemaReady.delete(table); throw error; });
     entitySchemaReady.set(table, pending);
   }
@@ -118,8 +126,8 @@ function whereSql(query = {}) {
   return { sql: clauses.join(' AND '), values };
 }
 
-export function entityStore() {
-  const D = db();
+export function entityStore(database = null) {
+  const D = database || db();
   const api = {};
   for (const name of TABLES) {
     const table = tableName(name);
@@ -130,6 +138,95 @@ export function entityStore() {
       async list(options={}) { return (await this.filter({},options)).items; },
       async count(query={}) { await ensureEntityTable(D, table); const w=whereSql(query); const row=await D.prepare(`SELECT COUNT(*) AS n FROM ${table} ${w.sql?`WHERE ${w.sql}`:''}`).bind(...w.values).first(); return row?.n||0; },
       async update(id, patch) { await ensureEntityTable(D, table); const old=await this.get(id); if(!old) throw new Error(`${name} record not found`); const merged={...old,...patch}; delete merged.id; delete merged.created_date; const now=new Date().toISOString(); await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=?`).bind(json(merged),now,String(id)).run(); return {id,...merged,created_date:old.created_date,updated_date:now}; },
+      // Atomic compare-and-swap: the version check happens inside the D1 UPDATE.
+      async compareAndSwap(id, field, expectedValue, patch) {
+        await ensureEntityTable(D, table);
+        if (!/^[a-zA-Z_][\w]*$/.test(field)) throw new Error('Invalid compare-and-swap field');
+        const old = await this.get(id);
+        if (!old) return null;
+        const merged = { ...old, ...patch };
+        delete merged.id; delete merged.created_date;
+        const now = new Date().toISOString();
+        const result = await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=? AND COALESCE(CAST(json_extract(data, '$.${field}') AS INTEGER),0)=?`)
+          .bind(json(merged), now, String(id), Number(expectedValue) || 0).run();
+        if (Number(result?.meta?.changes || 0) !== 1) return null;
+        return { id, ...merged, created_date: old.created_date, updated_date: now };
+      },
+      async atomicPlaceBid(roomId, expectedLotSeq, patch, bid) {
+        if (name !== 'AuctionRoom') throw new Error('Atomic bid writes are only available on AuctionRoom');
+        await ensureEntityTable(D, 'entity_auctionroom');
+        await ensureEntityTable(D, 'entity_auctionbid');
+        const old = await this.get(roomId);
+        if (!old) return null;
+        const acceptanceNow = Date.now();
+        const storedDeadline = Number(old.lot_ends_at || 0);
+        const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
+        const remainingAtAcceptance = previousDeadline - acceptanceNow;
+        const extendFinalWindow = remainingAtAcceptance > 0 && remainingAtAcceptance <= 15_000;
+        const merged = {
+          ...old,
+          ...patch,
+          // The D1 transaction owns the authoritative extension decision. A bid
+          // above 15s preserves the original deadline; a valid bid in the final
+          // 15 seconds moves the deadline to acceptance time + 15 seconds.
+          lot_ends_at: extendFinalWindow ? acceptanceNow + 15_000 : previousDeadline,
+          last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
+          timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
+          lot_seq: Number(expectedLotSeq) + 1,
+          auction_version: Number(old.auction_version || 0) + 1,
+        };
+        delete merged.id; delete merged.created_date;
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const bidId = bid.id || crypto.randomUUID();
+        const bidPayload = { ...bid }; delete bidPayload.id;
+        const update = D.prepare(`UPDATE entity_auctionroom SET data=?,updated_date=?
+          WHERE id=?
+            AND COALESCE(CAST(json_extract(data, '$.lot_seq') AS INTEGER),0)=?
+            AND COALESCE(CAST(json_extract(data, '$.auction_version') AS INTEGER),0)=?
+            AND json_extract(data, '$.status')='AUCTION_LIVE'
+            AND json_extract(data, '$.current_lot_status')='live'
+            AND COALESCE(CAST(json_extract(data, '$.lot_ends_at') AS INTEGER),0)>?
+            AND NOT EXISTS (
+              SELECT 1 FROM entity_auctionbid b
+              WHERE json_extract(b.data, '$.room_id')=?
+                AND json_extract(b.data, '$.idempotency_key')=?
+            )`)
+          .bind(json(merged), nowIso, String(roomId), Number(expectedLotSeq) || 0, Number(old.auction_version || 0), nowMs, String(roomId), String(bid.idempotency_key));
+        const insert = D.prepare(`INSERT INTO entity_auctionbid(id,data,created_date,updated_date)
+          SELECT ?,?,?,?
+          WHERE EXISTS (
+            SELECT 1 FROM entity_auctionroom
+            WHERE id=? AND json_extract(data, '$.last_bid_idempotency_key')=?
+              AND COALESCE(CAST(json_extract(data, '$.lot_seq') AS INTEGER),0)=?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM entity_auctionbid
+            WHERE json_extract(data, '$.room_id')=?
+              AND json_extract(data, '$.idempotency_key')=?
+          )`)
+          .bind(bidId, json(bidPayload), nowIso, nowIso, String(roomId), String(bid.idempotency_key), Number(expectedLotSeq) + 1, String(roomId), String(bid.idempotency_key));
+        // Keep bid-history winner transitions inside the same D1 batch as the
+        // room CAS and new bid insert. Concurrent requests can never mark a newer
+        // winning bid as outbid after a later request has already committed.
+        const markPreviousOutbid = D.prepare(`UPDATE entity_auctionbid
+          SET data=json_set(data, '$.status', 'outbid'), updated_date=?
+          WHERE json_extract(data, '$.room_id')=?
+            AND json_extract(data, '$.player_key')=?
+            AND json_extract(data, '$.status')='winning'
+            AND json_extract(data, '$.idempotency_key')<>?
+            AND EXISTS (
+              SELECT 1 FROM entity_auctionroom
+              WHERE id=? AND json_extract(data, '$.last_bid_idempotency_key')=?
+                AND COALESCE(CAST(json_extract(data, '$.lot_seq') AS INTEGER),0)=?
+            )`)
+          .bind(nowIso, String(roomId), String(bid.player_key), String(bid.idempotency_key), String(roomId), String(bid.idempotency_key), Number(expectedLotSeq) + 1);
+        const results = await D.batch([update, insert, markPreviousOutbid]);
+        const roomChanges = Number(results?.[0]?.meta?.changes || 0);
+        const bidChanges = Number(results?.[1]?.meta?.changes || 0);
+        if (roomChanges !== 1 || bidChanges !== 1) return null;
+        return { id: String(roomId), ...merged, created_date: old.created_date, updated_date: nowIso };
+      },
       async delete(id) { await ensureEntityTable(D, table); await D.prepare(`DELETE FROM ${table} WHERE id=?`).bind(String(id)).run(); return {id}; },
       async deleteMany(query={}) { await ensureEntityTable(D, table); const w=whereSql(query); await D.prepare(`DELETE FROM ${table} ${w.sql?`WHERE ${w.sql}`:''}`).bind(...w.values).run(); return {success:true}; },
       async bulkCreate(rows=[]) { await ensureEntityTable(D, table); const out=[]; const now=new Date().toISOString(); for(let i=0;i<rows.length;i+=80){const chunk=rows.slice(i,i+80); const statements=chunk.map(row=>{const id=row.id||crypto.randomUUID();const payload={...row};delete payload.id;out.push({id,...payload,created_date:now,updated_date:now});return D.prepare(`INSERT INTO ${table}(id,data,created_date,updated_date) VALUES(?,?,?,?)`).bind(id,json(payload),now,now);});if(statements.length)await D.batch(statements);} return out; },
@@ -211,3 +308,48 @@ export async function loginUser(identifier,password) {
 }
 async function passwordHash(password,salt) { const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']); const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:PASSWORD_HASH_ITERATIONS,hash:'SHA-256'},material,256); return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 export async function revokeSession(request) { await ensureDatabaseSchema(db()); const token=request.headers.get('authorization')?.replace(/^Bearer\s+/i,'')||request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1]; if(token) await db().prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256(decodeURIComponent(token))).run(); }
+
+
+/** Publish a small room event through its Cloudflare Durable Object. */
+export async function publishRoomUpdate(roomCode, payload = {}) {
+  if (!env.ROOMS || !roomCode) return false;
+  const id = env.ROOMS.idFromName(String(roomCode).toUpperCase());
+  const stub = env.ROOMS.get(id);
+  const response = await stub.fetch('https://room-realtime/broadcast', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error(`Room broadcast failed (${response.status})`);
+  return true;
+}
+
+// Permanently remove one completed auction and every auction-scoped entity in
+// a single D1 batch. Global PlayerMaster and PlayerTournamentStats are omitted.
+export async function permanentlyDeleteCompletedAuction(roomId, audit) {
+  const D = db();
+  const tables = [
+    'entity_auctionbid', 'entity_auctionevent', 'entity_auctionparticipant',
+    'entity_auctionplayerpool', 'entity_auctionplayersnapshot',
+    'entity_auctionpursetransaction', 'entity_auctionresult', 'entity_auctionsetting',
+    'entity_matchdelivery', 'entity_matchplayerperformance', 'entity_match',
+    'entity_pointstable', 'entity_teamsquad',
+  ];
+  const matchRows = await D.prepare("SELECT id FROM entity_match WHERE json_extract(data, '$.room_id') = ?").bind(String(roomId)).all();
+  const matchIds = (matchRows.results || []).map((row) => row.id);
+  const statements = tables.map((table) => D.prepare(
+    `DELETE FROM ${table} WHERE json_extract(data, '$.room_id') = ? OR json_extract(data, '$.auction_id') = ?`,
+  ).bind(String(roomId), String(roomId)));
+  if (matchIds.length) {
+    const marks = matchIds.map(() => '?').join(',');
+    statements.push(D.prepare(`DELETE FROM entity_matchdelivery WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+    statements.push(D.prepare(`DELETE FROM entity_matchplayerperformance WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+    statements.push(D.prepare(`DELETE FROM entity_pointstable WHERE json_extract(data, '$.match_id') IN (${marks})`).bind(...matchIds));
+  }
+  const auditId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  statements.push(D.prepare('INSERT INTO entity_auctiondeletionaudit(id,data,created_date,updated_date) VALUES(?,?,?,?)').bind(auditId, JSON.stringify(audit || {}), now, now));
+  statements.push(D.prepare('DELETE FROM entity_auctionroom WHERE id = ?').bind(String(roomId)));
+  await D.batch(statements);
+  return { success: true };
+}

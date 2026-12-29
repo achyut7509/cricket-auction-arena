@@ -1,3 +1,4 @@
+import { canDeleteCompletedAuction } from "../src/lib/auction-calculations.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -52,4 +53,40 @@ test("computePool safely handles missing optional statistics", () => {
     assert.equal(pool[0].base_price, 100);
     assert.equal(Number.isFinite(pool[0].performance_score), true);
     assert.equal(Number.isNaN(pool[0].performance_score), false);
+});
+
+test("maximum bid reserves mandatory minimum slots rather than optional maximum slots", () => {
+    const maximum = maxBidAllowed({
+        purseRemaining: 1000,
+        squadSize: 15,
+        minSquadSize: 11,
+        playersCount: 5,
+        minPlayerPrice: 20,
+    });
+    assert.equal(maximum, 900);
+});
+
+
+test("only the original creator can delete their completed auction", () => {
+    const room = { created_by: "host-1", status: "AUCTION_COMPLETED" };
+    assert.equal(canDeleteCompletedAuction(room, { id: "host-1", role: "user" }), true);
+    assert.equal(canDeleteCompletedAuction(room, { id: "host-2", role: "host" }), false);
+    assert.equal(canDeleteCompletedAuction(room, { id: "host-2", role: "admin" }), false);
+});
+
+test("live, paused and waiting auctions cannot be deleted by their creator", () => {
+    for (const status of ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"]) {
+        assert.equal(canDeleteCompletedAuction({ created_by: "host-1", status }, { id: "host-1" }), false);
+    }
+});
+
+
+test("computePool performance score does not depend on a declared player role", () => {
+    const stats = { runs: 500, batting_average: 32, strike_rate: 140, highest_score: 80, fours: 45, sixes: 25, fifties: 4, wickets: 20, bowling_average: 22, economy_rate: 7, bowling_strike_rate: 19 };
+    const pool = computePool([
+        { player_key: "role-a", playing_role: "Batter", ...stats },
+        { player_key: "role-b", playing_role: "Bowler", ...stats },
+    ]);
+    assert.equal(pool[0].performance_score, pool[1].performance_score);
+    assert.equal("role_used" in pool[0], false);
 });
