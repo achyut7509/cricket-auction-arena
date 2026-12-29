@@ -35,7 +35,9 @@ test('accepted sequence A, B, A, D, A is permitted while A, A is rejected', () =
 test('server validates the team turn before attempting an atomic bid write', () => {
   assert.match(serverFns, /isSameBiddingTeam\(room\.current_high_bidder_name, me\.team_name, room\.current_high_bidder_id, me\.id\)/);
   assert.match(serverFns, /code: 'WAITING_FOR_OTHER_TEAM'/);
+  assert.match(serverFns, /Your team cannot bid twice consecutively\. Wait for another team to place a bid\./);
   assert.match(serverFns, /current_high_bidder_team_key: normalizeBidTeamKey\(me\.team_name\)/);
+  assert.equal((serverFns.match(/current_high_bidder_team_key: ""/g) || []).length, 3, 'new lot and lot reset paths clear the previous team');
 });
 
 test('D1 compare-and-swap repeats participant and team turn guards atomically', () => {

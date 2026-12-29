@@ -235,6 +235,7 @@ async function openLot(db, room, player, shouldBroadcast = true) {
         current_high_bid: 0,
         current_high_bidder_id: "",
         current_high_bidder_name: "",
+        current_high_bidder_team_key: "",
         bid_count: 0,
         sealed_bid_count: 0,
         recent_bids: [],
@@ -960,6 +961,7 @@ export const skipOrUnsoldPlayer = createServerFn({ method: "POST" })
             current_high_bid: 0,
             current_high_bidder_id: "",
             current_high_bidder_name: "",
+            current_high_bidder_team_key: "",
             lot_ends_at: 0,
             hold_ends_at: 0,
             active_hold_by: "",
@@ -1040,7 +1042,7 @@ export const placeBid = createServerFn({ method: 'POST' })
                 return {
                     ok: false,
                     code: 'WAITING_FOR_OTHER_TEAM',
-                    error: 'Another team must place a bid before your team can bid again.',
+                    error: 'Your team cannot bid twice consecutively. Wait for another team to place a bid.',
                     currentBid: Number(room.current_high_bid || 0),
                     currentBidderId: room.current_high_bidder_id || '',
                     currentBidderName: room.current_high_bidder_name || '',
@@ -1281,6 +1283,7 @@ export async function settleExpiredRoom(db, roomCodeValue, actorId = "system", a
             settle_token: "",
             current_high_bidder_id: "",
             current_high_bidder_name: "",
+            current_high_bidder_team_key: "",
         };
 
         if (winner) {
