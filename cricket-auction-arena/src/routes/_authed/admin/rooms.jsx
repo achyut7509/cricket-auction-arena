@@ -41,9 +41,9 @@ function AdminRooms() {
 
     const onDelete = async (room) => {
         const active = ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status);
-        const warning = active ? "\n\nThis auction is currently active. Deleting it will stop the auction and prevent further bidding." : "";
-        if (!confirm(`Delete Auction?\n\nAuction Name: ${room.name}\nCreated By: ${room.created_by_display_name || room.host_name || "Unknown"}${warning}`)) return;
-        const reason = prompt("Deletion reason (optional):") || "";
+        const warning = active ? "\n\nWARNING: This auction is active. It will be stopped immediately and all room-specific auction data will be permanently deleted." : "";
+        if (!confirm(`SUPER ADMIN DELETE\n\nAuction: ${room.name}\nVisibility: ${room.visibility || "public"}\nStatus: ${room.status}\nCreated by: ${room.created_by_display_name || room.host_name || "Unknown"}${warning}\n\nThis action cannot be undone. Continue?`)) return;
+        const reason = prompt("Enter deletion reason for the audit log:") || "Super Admin deletion";
         try {
             const res = await remove({ data: { roomCode: room.room_code, reason } });
             if (res.ok === false) { toast.error(res.error); return; }
@@ -66,7 +66,7 @@ function AdminRooms() {
 
     return (
         <div>
-            <PageHeader eyebrow="Host-only" title="Auction Administration" description="View, search, filter and manage every auction." />
+            <PageHeader eyebrow="SUPER ADMIN · HOST" title="All Auction Rooms" description="Global control: view public and private rooms, stop live auctions, and delete any auction regardless of creator or status." />
             <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {[["All auctions", counts.total], ["Public", counts.public], ["Private", counts.private], ["Active", counts.active], ["Completed", counts.completed]].map(([label, value]) => (
                     <div key={label} className="rounded-lg border border-border/70 bg-card/50 px-3 py-2">
@@ -113,7 +113,7 @@ function AdminRooms() {
                                     </p>
                                 </div>
                                 <Button size="sm" variant="outline" className="gap-1 text-destructive" onClick={() => onDelete(r)}>
-                                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                                    <Trash2 className="h-3.5 w-3.5" /> Delete permanently
                                 </Button>
                             </li>
                         ))}

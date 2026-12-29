@@ -330,7 +330,7 @@ export async function publishRoomUpdate(roomCode, payload = {}) {
   return true;
 }
 
-// Permanently remove one completed auction and every auction-scoped entity in
+// Permanently remove one auction (active or completed) and every auction-scoped entity in
 // a single D1 batch. Global PlayerMaster and PlayerTournamentStats are omitted.
 export async function permanentlyDeleteCompletedAuction(roomId, audit) {
   const D = db();

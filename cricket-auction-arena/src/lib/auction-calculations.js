@@ -88,3 +88,11 @@ export function canDeleteCompletedAuction(room, user) {
     const completed = ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"];
     return String(room.created_by) === String(user.id) && completed.includes(String(room.status || "").toUpperCase());
 }
+
+
+/** Super administrators can delete any room; creators retain completed-only deletion. */
+export function canDeleteAuction(room, user) {
+    if (!room || !user?.id) return false;
+    if (["host", "admin"].includes(String(user.role || "").toLowerCase())) return true;
+    return canDeleteCompletedAuction(room, user);
+}

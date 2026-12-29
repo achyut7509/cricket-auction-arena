@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { getNextMinimumBid, getRoomBidValidation, isFinalRequiredSlot, getInitialOpenBidDeadline, getRoomBidIncrement, normalizeEpochMilliseconds } from "@/lib/bid-rules";
 import { publishRoomUpdate, permanentlyDeleteCompletedAuction } from "@/lib/db.server";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteCompletedAuction } from "@/lib/auction-calculations";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteAuction } from "@/lib/auction-calculations";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
 const DEFAULTS = {
@@ -1781,12 +1781,11 @@ export const deleteAuction = createServerFn({ method: "POST" })
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Auction not found.", status: 404 };
-        // Only the immutable original creator may delete their own completed auction.
-        if (!room.created_by || String(room.created_by) !== String(context.user.id)) {
-            throw Object.assign(new Error("Only the original auction host can delete this auction."), { status: 403, code: "FORBIDDEN" });
-        }
-        if (!canDeleteCompletedAuction(room, context.user)) {
-            return { ok: false, error: "Only completed auctions can be deleted. Live, paused, and waiting auctions are protected.", status: 409 };
+        // The application Super Admin (host@123, role=host) and platform admins
+        // may remove any auction regardless of creator, visibility, or lifecycle state.
+        // Ordinary users retain the existing creator + completed-only restriction.
+        if (!canDeleteAuction(room, context.user)) {
+            throw Object.assign(new Error("Only the original creator may delete their own completed auction. Super Admin access is required to delete other or active auctions."), { status: 403, code: "FORBIDDEN" });
         }
         const audit = {
             auction_id: room.id, auction_name: room.name, room_code: room.room_code,
@@ -1797,7 +1796,12 @@ export const deleteAuction = createServerFn({ method: "POST" })
             deleted_by_display_name: context.user.full_name || context.user.email,
             deleting_user_role: context.user.role, deleted_at: new Date().toISOString(),
             deletion_reason: data.reason, previous_status: room.status,
+            previous_visibility: room.visibility || "public",
+            super_admin_deletion: ["host", "admin"].includes(String(context.user.role || "").toLowerCase()),
         };
+        // Notify every connected room client before removing its room record.
+        // The room hook treats room-updated as a signal to refetch authoritative state.
+        await publishRoomUpdate(room.room_code, { type: "room-updated", deleted: true, reason: "super_admin_deletion" }).catch(() => {});
         // Audit is retained separately; all auction-scoped operational records are deleted atomically.
         await permanentlyDeleteCompletedAuction(room.id, audit);
         return { ok: true, auctionId: room.id, deletedAt: audit.deleted_at };
