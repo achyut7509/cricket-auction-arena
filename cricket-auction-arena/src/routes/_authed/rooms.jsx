@@ -90,19 +90,16 @@ function RoomsPage() {
                             key={room.id}
                             room={room}
                             tab={tab}
-                            canDelete={Boolean(user?.role === "GLOBAL_SUPER_ADMIN" || (room.canDelete && String(room.created_by || "") === String(user?.id) && ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status)))}
+                            canDelete={Boolean(room.canDelete && String(room.created_by || "") === String(user?.id) && ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status))}
                             onDelete={async () => {
-                                const isSuperAdmin = user?.role === "GLOBAL_SUPER_ADMIN";
-                                const isCompleted = ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status);
-                                if (!isSuperAdmin && !isCompleted) {
-                                    toast.error("Only completed auctions can be deleted by their original creator."); return;
+                                if (!["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status)) {
+                                    toast.error("Only completed auctions can be deleted."); return;
                                 }
-                                if (!isSuperAdmin && String(room.created_by || "") !== String(user?.id)) {
-                                    toast.error("Only the original auction creator can delete this auction."); return;
+                                if (String(room.created_by || "") !== String(user?.id)) {
+                                    toast.error("Only the original auction host can delete this auction."); return;
                                 }
-                                const title = isSuperAdmin ? "SUPER ADMIN DELETE AUCTION" : "Delete Completed Auction?";
-                                if (!window.confirm(`${title}\n\n${room.name} (${room.room_code})\nStatus: ${room.status}\n\nThis permanently removes this auction and its auction-specific records. Global player data and other auctions are preserved.`)) return;
-                                const reason = isSuperAdmin ? "Deleted by Global Super Admin" : "Deleted by original auction creator";
+                                if (!window.confirm(`Delete Completed Auction?\n\n${room.name} (${room.room_code})\n\nThis permanently removes this auction and its auction-specific records. Global player data and other auctions are preserved.`)) return;
+                                const reason = "Deleted by original auction host";
                                 try {
                                     const res = await remove({ data: { roomCode: room.room_code, reason } });
                                     if (!res.ok) { toast.error(res.error || "Could not delete auction."); return; }

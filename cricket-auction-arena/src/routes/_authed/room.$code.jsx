@@ -71,7 +71,7 @@ function RoomPageContent() {
     const [busy, setBusy] = useState("");
 
     useEffect(() => {
-        if (!error || (!error.toLowerCase().includes("deleted") && !error.toLowerCase().includes("removed") && !error.toLowerCase().includes("terminated"))) return;
+        if (!error || (!error.toLowerCase().includes("deleted") && !error.toLowerCase().includes("removed"))) return;
         toast.error(error);
         const timer = setTimeout(() => navigate({ to: "/dashboard", replace: true }), 2500);
         return () => clearTimeout(timer);
@@ -100,7 +100,7 @@ function RoomPageContent() {
     if (!state?.room) return null;
     if (pathname !== `/room/${code}`) return <Outlet />;
 
-    const { room, participants, highestBidder, me, isHost, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid } = state;
+    const { room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid } = state;
     const isMember = state.isMember;
 
     const runBid = async (amount, idempotencyKey, allIn = false, customBid = false, expectedCurrentBid) => {
@@ -136,34 +136,6 @@ function RoomPageContent() {
         }
     };
 
-    const handleFinalize = async () => {
-        setBusy("finalize");
-        try {
-            const result = await finalize({ data: { roomCode: code } });
-            if (result?.code === "UNSOLD_ROUND_AVAILABLE") {
-                const teamSummary = (result.incompleteTeams || []).map((team) => `${team.team}: ${team.count}/${team.required} (need ${team.missing})`).join("\n");
-                const accepted = confirm(`${result.error}\n\n${teamSummary}\n\nConduct Unsold Auction for ${result.unsoldCount} unsold players?`);
-                if (accepted) {
-                    const started = await startUnsold({ data: { roomCode: code } });
-                    if (started?.ok === false) toast.error(started.error || "Could not start the unsold auction.");
-                    else toast.success(`Unsold auction started with ${started.count} players.`);
-                }
-            } else if (result?.ok === false) {
-                toast.error(result.error || "Auction completion validation failed.");
-            } else {
-                toast.success("Auction completed successfully.");
-            }
-            await refresh();
-            return result;
-        } catch (error) {
-            toast.error(error.message || "Could not complete the auction.");
-            await refresh();
-            return null;
-        } finally {
-            setBusy("");
-        }
-    };
-
     return (
         <div>
             <div className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-border/70 bg-card/50 px-4 py-3">
@@ -191,15 +163,13 @@ function RoomPageContent() {
                     participants={participants}
                     me={me}
                     isHost={isHost}
-                    canForceEnd={canForceEnd}
-                    busy={!!busy}
+                    busy={busy === "start"}
                     onStart={() => run("start", () => start({ data: { roomCode: code } }), "Auction started")}
-                    onForceEnd={handleFinalize}
                     onLeave={() => run("leave", () => leave({ data: { roomCode: code } }), "Left the room")}
                 />
             ) : ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status) ? (
                 <AuctionView
-                    room={room} participants={participants} highestBidder={highestBidder} me={me} isHost={isHost} canForceEnd={canForceEnd} lot={lot} queue={queue} mySquad={mySquad}
+                    room={room} participants={participants} highestBidder={highestBidder} me={me} isHost={isHost} lot={lot} queue={queue} mySquad={mySquad}
                     events={events} analyticsData={analyticsData} poolStats={poolStats} mySealedBid={mySealedBid} nextMinBid={nextMinBid} maxBid={maxBid}
                     serverOffset={serverOffset}
                     busy={busy} code={code}
@@ -212,7 +182,7 @@ function RoomPageContent() {
                     onStartUnsold={() => run("unsold-round", () => startUnsold({ data: { roomCode: code } }), "Unsold round started")}
                     onSettle={() => run("settle", () => settle({ data: { roomCode: code } }))}
                     onSkip={(markUnsold) => run("skip", () => skipOrUnsold({ data: { roomCode: code, markUnsold } }), markUnsold ? "Player marked unsold" : "Player skipped")}
-                    onFinalize={handleFinalize}
+                    onFinalize={() => run("finalize", () => finalize({ data: { roomCode: code } }), "Auction ended")}
                     onHold={(participantId, held) => run("hold", () => hold({ data: { roomCode: code, participantId, held, reason: held ? "Bidding held by Host" : "" } }), held ? "Bidder held" : "Bidder released")}
                 />
             ) : (
@@ -223,7 +193,7 @@ function RoomPageContent() {
 }
 
 function AuctionView({
-    room, participants, highestBidder, me, isHost, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
+    room, participants, highestBidder, me, isHost, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
     serverOffset, onNominate, onBid, onSealedBid, onPause, onResume, onUseHold, onStartUnsold, onSettle, onSkip, onFinalize, onHold,
 }) {
     const timerRemaining = useCountdown(room.lot_ends_at || 0, serverOffset);
@@ -298,29 +268,6 @@ function AuctionView({
                         </div>
                     ) : null}
 
-                    {isHost && !openLot && !(queue || []).length && Number(poolStats?.available || 0) === 0 ? (
-                        <div className="rounded-xl border border-primary/30 bg-primary/5 p-3">
-                            <p className="text-xs font-semibold tracking-wide text-primary">
-                                {Number(room.auction_round || 1) === 1 ? "MAIN AUCTION COMPLETED" : `UNSOLD ROUND ${Number(room.auction_round || 1) - 1} COMPLETED`}
-                            </p>
-                            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                                <MiniStat label="Total players" value={poolStats?.total ?? 0} />
-                                <MiniStat label="Sold" value={poolStats?.sold ?? 0} />
-                                <MiniStat label="Still unsold" value={poolStats?.unsold ?? 0} />
-                                <MiniStat label="Teams" value={(participants || []).filter((p) => !p.is_spectator && p.participant_role !== "spectator").length} />
-                            </div>
-                            <div className="mt-3 space-y-1.5">
-                                {(participants || []).filter((p) => !p.is_spectator && p.participant_role !== "spectator").map((team) => (
-                                    <div key={team.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                                        <span className="font-medium text-foreground">{team.team_name || team.display_name}</span>
-                                        <span>Spent {formatIndianCurrency(team.purse_spent || 0)} · Remaining {formatIndianCurrency(team.purse_remaining ?? team.purse_total ?? room.purse_limit ?? 0)}</span>
-                                    </div>
-                                ))}
-                            </div>
-                            {Number(room.auction_round || 1) === 1 ? <p className="mt-3 text-[11px] text-muted-foreground">The main player pool is exhausted. Remaining unsold players can enter a separate auction round.</p> : null}
-                        </div>
-                    ) : null}
-
                     {isHost ? (
                         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card/50 px-3 py-2">
                             <span className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">Auctioner controls</span>
@@ -355,23 +302,21 @@ function AuctionView({
                                     <Square className="h-3.5 w-3.5" /> Mark unsold
                                 </Button>
                             ) : null}
-                            {!openLot && !queue?.length && isLive && (poolStats?.unsold || 0) > 0 ? (
+                            {!openLot && !queue?.length && isLive && (poolStats?.unsold || 0) > 0 && !room.unsold_round_started ? (
                                 <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={() => {
-                                    if (confirm(`Start the next unsold auction round for ${poolStats.unsold} remaining players?`)) onStartUnsold();
+                                    if (confirm(`Start the second-chance auction for ${poolStats.unsold} unsold players?`)) onStartUnsold();
                                 }}>
-                                    <RotateCcw className="h-3.5 w-3.5" /> {Number(room.auction_round || 1) === 1 ? "START UNSOLD PLAYER AUCTION" : `Start unsold round ${Number(room.auction_round || 1) + 1}`} ({poolStats.unsold})
+                                    <RotateCcw className="h-3.5 w-3.5" /> Start unsold round ({poolStats.unsold})
                                 </Button>
                             ) : null}
                             {!openLot && !queue?.length ? (
                                 <span className="text-[10.5px] text-muted-foreground">No available players remain. Start the unsold round or end the auction.</span>
                             ) : null}
-                            {canForceEnd ? (
-                                <Button size="sm" variant="destructive" className="gap-1.5" disabled={!!busy} onClick={() => {
-                                    if (confirm("End this auction immediately? Incomplete squads and remaining player statuses will be preserved.")) onFinalize();
-                                }}>
-                                    <Square className="h-3.5 w-3.5" /> End auction
-                                </Button>
-                            ) : null}
+                            <Button size="sm" variant="destructive" className="gap-1.5" disabled={!!busy} onClick={() => {
+                                if (confirm("End this auction now? Any player currently on the block will be marked unsold. The auction cannot be resumed.")) onFinalize();
+                            }}>
+                                <Square className="h-3.5 w-3.5" /> End auction
+                            </Button>
                             <Button asChild size="sm" variant="ghost" className="ml-auto gap-1 text-[11.5px]">
                                 <Link to="/room/$code/results" params={{ code }}>Results <ArrowRight className="h-3 w-3" /></Link>
                             </Button>
@@ -393,8 +338,6 @@ function AuctionView({
                     </SectionCard>
                 </div>
             </div>
-
-            {isHost ? <UnsoldRoundPanel room={room} participants={participants} analyticsData={analyticsData} poolStats={poolStats} onNominate={onNominate} onFinalize={onFinalize} busy={busy} /> : null}
 
             <div className="grid gap-3 lg:grid-cols-2">
                 <SectionCard title="Auction log" bodyClassName="p-2">
@@ -425,47 +368,6 @@ function MiniStat({ label, value, accent }) {
             <p className="text-[9px] uppercase tracking-wider text-muted-foreground">{label}</p>
             <p className={`num truncate text-[13px] font-semibold ${accent ? "text-accent" : ""}`}>{value}</p>
         </div>
-    );
-}
-
-function UnsoldRoundPanel({ room, participants, analyticsData, poolStats, onNominate, onFinalize, busy }) {
-    const teamSquads = analyticsData?.teamSquads || [];
-    const playerPool = analyticsData?.playerPool || [];
-    const teams = (participants || []).filter((participant) => !participant.is_spectator && participant.participant_role !== "spectator");
-    const minimum = Number(room.min_squad_size || room.squad_size || 0);
-    const maximum = Number(room.max_squad_size || room.squad_size || 0);
-    const unsold = playerPool.filter((player) => player.status === "unsold");
-    const secondRoundPlayers = playerPool.filter((player) => Number(player.auction_round || 1) >= 2);
-    const secondRoundSold = Number(room.second_round_sold_count || secondRoundPlayers.filter((player) => player.status === "sold").length);
-    const firstRoundSold = Number(room.unsold_round_started ? room.first_round_sold_count || 0 : room.sold_count || 0);
-    const secondRoundRemaining = secondRoundPlayers.filter((player) => !["sold", "skipped"].includes(player.status));
-    const teamRows = teams.map((team) => {
-        const squad = teamSquads.find((entry) => entry.participant_id === team.id)?.players || [];
-        return { team, count: squad.length, missing: Math.max(0, minimum - squad.length), slots: Math.max(0, maximum - squad.length) };
-    });
-    const incomplete = teamRows.filter((row) => row.missing > 0);
-    return (
-        <SectionCard title="Unsold players & squad completion" subtitle={room.unsold_round_started ? "Second-round auction · live status" : "First-round pool review and second-round readiness"}>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
-                <MiniStat label="Registered players" value={poolStats?.total ?? playerPool.length} />
-                <MiniStat label="First-round sold" value={firstRoundSold} />
-                <MiniStat label="First-round unsold" value={room.unsold_round_started ? room.unsold_round_total || 0 : poolStats?.unsold ?? unsold.length} />
-                <MiniStat label="Second-round sold" value={secondRoundSold} />
-                <MiniStat label="Unsold round remaining" value={secondRoundRemaining.length} />
-            </div>
-            <div className="mt-3 overflow-x-auto rounded-lg border border-border/60">
-                <table className="w-full min-w-[620px] text-left text-[11px]">
-                    <thead className="bg-secondary/40 text-muted-foreground"><tr><th className="p-2">Team</th><th className="p-2">Squad</th><th className="p-2">Minimum needed</th><th className="p-2">Slots available</th><th className="p-2">Remaining purse</th><th className="p-2">Status</th></tr></thead>
-                    <tbody>{teamRows.map(({ team, count, missing, slots }) => <tr key={team.id} className="border-t border-border/50"><td className="p-2 font-medium">{team.team_name || team.display_name}</td><td className="p-2 num">{count}/{maximum}</td><td className="p-2 num">{missing}</td><td className="p-2 num">{slots}</td><td className="p-2 num">{formatIndianCurrency(team.purse_remaining || 0)}</td><td className="p-2">{missing ? <span className="text-amber-600">Needs {missing}</span> : <span className="text-primary">Squad completed</span>}</td></tr>)}</tbody>
-                </table>
-            </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-                {room.unsold_round_started ? <span className="rounded-md bg-primary/10 px-2 py-1 text-[10px] font-semibold text-primary">Round {room.auction_round || 2} active</span> : <span className="rounded-md bg-secondary px-2 py-1 text-[10px] font-semibold text-muted-foreground">Round 1</span>}
-                <span className="text-[10.5px] text-muted-foreground">{incomplete.length} teams pending minimum squad · {(room.unsold_round_started ? secondRoundRemaining.length : unsold.length)} players available for second-chance auction</span>
-                {(room.unsold_round_started ? secondRoundPlayers.filter((player) => !["sold", "skipped"].includes(player.status)) : unsold).length ? <div className="mt-2 grid w-full gap-1 sm:grid-cols-2 lg:grid-cols-3">{(room.unsold_round_started ? secondRoundPlayers.filter((player) => !["sold", "skipped"].includes(player.status)) : unsold).map((player) => <div key={player.id} className="flex items-center justify-between gap-2 rounded border border-destructive/30 px-2 py-1.5"><span className="min-w-0 truncate text-[10px] text-destructive">{player.full_name} · {player.status === "nominated" ? "Currently bidding" : player.status === "available" ? "Available" : "Unsold"}</span>{room.unsold_round_started && ["unsold", "available"].includes(player.status) ? <Button size="sm" variant="outline" disabled={!!busy || room.status !== "AUCTION_LIVE" || ["live", "sealed", "settling"].includes(room.current_lot_status)} onClick={() => onNominate(player.player_key)}>Re-auction</Button> : null}</div>)}</div> : null}
-                {room.unsold_round_started && incomplete.length ? <Button size="sm" variant="outline" className="ml-auto" disabled={!!busy} onClick={() => { if (confirm("The second round is over for now. Check squad completion before ending the auction.")) onFinalize(); }}>End unsold auction</Button> : null}
-            </div>
-        </SectionCard>
     );
 }
 
