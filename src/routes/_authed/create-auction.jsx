@@ -28,7 +28,7 @@ function CreateAuctionPage() {
         auctionType: "open", visibility: "private",
         matchFormat: "T20",
         purseLimit: 1000, squadSize: 11, minSquadSize: 11, maxSquadSize: 11, reservePlayers: 30, maxBidders: 10,
-        bidTimerSeconds: 60, resetTimerSeconds: 10, sealedDurationSeconds: 30,
+        bidTimerSeconds: 60, sealedDurationSeconds: 30,
         minPlayerPrice: 20, autoNominate: true,
         playerSelection: "all", selectedPlayerIds: [],
         baseBidIncrement: 5, bidIncrementMode: "multiplier", fixedBidIncrement: 5,
@@ -95,8 +95,8 @@ function CreateAuctionPage() {
             setError("Minimum squad size cannot exceed maximum squad size.");
             return;
         }
-        if (![form.bidTimerSeconds, form.resetTimerSeconds].every((v) => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 600) || !Number.isInteger(Number(form.countdownExtensionSeconds)) || Number(form.countdownExtensionSeconds) < 0 || Number(form.countdownExtensionSeconds) > 600) {
-            setError("Timer values must be whole seconds: initial and reset timers 1–600, final-window reset 0–600.");
+        if (!Number.isInteger(Number(form.bidTimerSeconds)) || Number(form.bidTimerSeconds) < 1 || Number(form.bidTimerSeconds) > 600 || !Number.isInteger(Number(form.countdownExtensionSeconds)) || Number(form.countdownExtensionSeconds) < 0 || Number(form.countdownExtensionSeconds) > 600) {
+            setError("Timer values must be whole seconds: initial timer 1–600, late-bid buffer 0–600.");
             return;
         }
         if (!form.name.trim() || !form.teamName.trim()) {
@@ -125,7 +125,6 @@ function CreateAuctionPage() {
                     reservePlayers: Number(form.reservePlayers),
                     maxBidders: Number(form.maxBidders),
                     bidTimerSeconds: Number(form.bidTimerSeconds),
-                    resetTimerSeconds: Number(form.resetTimerSeconds),
                     sealedDurationSeconds: Number(form.sealedDurationSeconds),
                     minPlayerPrice: Number(form.minPlayerPrice),
                     baseBidIncrement: Number(form.baseBidIncrement),
@@ -339,7 +338,6 @@ function CreateAuctionPage() {
                             <Field label="Reserve players"><Input type="number" value={form.reservePlayers} onChange={(e) => set({ reservePlayers: e.target.value })} /></Field>
                             <Field label="Minimum player price"><Input type="number" value={form.minPlayerPrice} onChange={(e) => set({ minPlayerPrice: e.target.value })} /></Field>
                             <Field label={form.auctionType === "open" ? "Initial open-bid timer (seconds)" : "Sealed timer (seconds)"}><Input type="number" min={1} max={600} step={1} value={form.bidTimerSeconds} onChange={(e) => set({ bidTimerSeconds: e.target.value })} /><p className="mt-1 text-[10.5px] text-muted-foreground">Host-controlled starting countdown for each newly nominated player (1–600 seconds).</p></Field>
-                            <Field label="Reset after each accepted bid (seconds)"><Input type="number" min={1} max={600} step={1} value={form.resetTimerSeconds} onChange={(e) => set({ resetTimerSeconds: e.target.value })} /><p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, every accepted bid resets the clock to this host-defined duration, except when the final-window rule applies.</p></Field>
                             <Field label="Sealed window (seconds)"><Input type="number" value={form.sealedDurationSeconds} onChange={(e) => set({ sealedDurationSeconds: e.target.value })} /></Field>
                             <Field label="Bid increment method">
                                 <Select value={form.bidIncrementMode} onValueChange={(value) => set({ bidIncrementMode: value })}>
@@ -354,9 +352,9 @@ function CreateAuctionPage() {
                                 </>
                             ) : <Field label="Fixed bid increment"><Input type="number" min={1} value={form.fixedBidIncrement} onChange={(e) => set({ fixedBidIncrement: e.target.value })} /></Field>}
                             <Field label="Minimum custom bid increment"><Input type="number" min={1} value={form.minimumCustomBidIncrement} onChange={(e) => set({ minimumCustomBidIncrement: e.target.value })} /></Field>
-                            <Field label={"Final-window reset (seconds)"}>
+                            <Field label={"Late-bid buffer (seconds)"}>
                                 <Input type="number" min={0} max={600} step={1} value={form.countdownExtensionSeconds} onChange={(e) => set({ countdownExtensionSeconds: e.target.value })} />
-                                <p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, a valid bid received with this many seconds or less remaining resets the countdown to this duration. Set 0 to disable the final-window override.</p>
+                                <p className="mt-1 text-[10.5px] text-muted-foreground">For open bidding, a valid bid received with fewer than this many seconds remaining restores the clock to this buffer. Set 0 to disable late-bid extensions.</p>
                             </Field>
                             <div className="sm:col-span-2 lg:col-span-3 rounded-lg border border-border/60 bg-secondary/20 p-3">
                                 <p className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-primary">Bidder hold settings</p>

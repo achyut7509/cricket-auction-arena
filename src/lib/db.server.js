@@ -1,4 +1,4 @@
-import { getLotEndAfterBid } from "@/lib/bid-rules";
+import { getLotEndAfterBid, isInsideFinalBidWindow } from "@/lib/bid-rules";
 import { env } from 'cloudflare:workers';
 
 const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','ScoringConfiguration','TeamSquad','TournamentLeaderboardSnapshot','User'];
@@ -180,20 +180,14 @@ export function entityStore(database = null) {
         const acceptanceNow = Date.now();
         const storedDeadline = Number(old.lot_ends_at || 0);
         const previousDeadline = storedDeadline > 0 && storedDeadline < 1_000_000_000_000 ? storedDeadline * 1000 : storedDeadline;
-        const remainingAtAcceptance = previousDeadline - acceptanceNow;
         const finalWindowValue = Number(old.countdown_extension_seconds ?? 15);
         const finalWindowSeconds = Number.isFinite(finalWindowValue) ? Math.min(600, Math.max(0, finalWindowValue)) : 15;
-        const resetValue = Number(old.reset_timer_seconds ?? 10);
-        const resetSeconds = Number.isFinite(resetValue) ? Math.min(600, Math.max(1, resetValue)) : 10;
-        const extendFinalWindow = remainingAtAcceptance > 0 && finalWindowSeconds > 0
-          && remainingAtAcceptance <= finalWindowSeconds * 1000;
+        const extendFinalWindow = isInsideFinalBidWindow(previousDeadline, acceptanceNow, finalWindowSeconds);
         const merged = {
           ...old,
           ...patch,
-          // Every accepted open bid resets the clock to the host's configured
-          // reset duration. A bid inside the final-window threshold instead
-          // receives the configured final-window duration (anti-sniping).
-          lot_ends_at: getLotEndAfterBid(previousDeadline, acceptanceNow, resetSeconds, finalWindowSeconds),
+          // Keep the original countdown running; only late bids receive a buffer.
+          lot_ends_at: getLotEndAfterBid(previousDeadline, acceptanceNow, finalWindowSeconds),
           last_bid_extended_at: extendFinalWindow ? acceptanceNow : Number(old.last_bid_extended_at || 0),
           timer_extension_count: Number(old.timer_extension_count || 0) + (extendFinalWindow ? 1 : 0),
           lot_seq: Number(expectedLotSeq) + 1,

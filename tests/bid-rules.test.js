@@ -73,20 +73,20 @@ test("open-bid lots use the host-configured initial timer", () => {
     assert.equal(getInitialOpenBidDeadline(1_000, 600), 601_000);
 });
 
-test("accepted bids reset to the configured duration outside the final window", () => {
+test("accepted bids preserve the running countdown outside the late-bid window", () => {
     const end = 60_000;
-    for (const remainingSeconds of [55, 48, 40, 30, 20, 16]) {
+    for (const remainingSeconds of [55, 48, 40, 30, 20, 16, 15]) {
         const acceptedAt = end - remainingSeconds * 1000;
-        assert.equal(getLotEndAfterBid(end, acceptedAt, 12, 15), acceptedAt + 12_000, `${remainingSeconds}s remaining`);
+        assert.equal(getLotEndAfterBid(end, acceptedAt, 15), end, `${remainingSeconds}s remaining`);
     }
 });
 
-test("accepted bids in the configured final window use the final-window duration", () => {
+test("accepted bids below the configured late-bid threshold restore its buffer", () => {
     const end = 60_000;
-    assert.equal(getLotEndAfterBid(end, 45_000, 12, 15), 60_000, "exactly 15s remaining resets to 15s");
-    assert.equal(getLotEndAfterBid(end, 46_000, 12, 15), 61_000, "14s remaining resets to 15s");
-    assert.equal(getLotEndAfterBid(end, 57_000, 12, 15), 72_000, "3s remaining resets to 15s");
-    assert.equal(getLotEndAfterBid(end, 30_000, 12, 0), 42_000, "zero disables final-window override");
+    assert.equal(getLotEndAfterBid(end, 45_000, 15), end, "exactly 15s remaining does not trigger an extension");
+    assert.equal(getLotEndAfterBid(end, 46_000, 15), 61_000, "14s remaining restores the clock to 15s");
+    assert.equal(getLotEndAfterBid(end, 57_000, 15), 72_000, "3s remaining restores the clock to 15s");
+    assert.equal(getLotEndAfterBid(end, 30_000, 0), end, "zero disables late-bid extensions");
 });
 
 
@@ -103,14 +103,14 @@ test("continuous bidding accepts repeated teams whenever they are no longer cons
     assert.equal(current, 40);
 });
 
-test("configured reset and anti-sniping timers are independently applied", () => {
+test("late-bid buffer is dynamic and repeated late bids extend the deadline", () => {
     const originalDeadline = 60_000;
-    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 8, 15), 38_000);
-    assert.equal(getLotEndAfterBid(originalDeadline, 45_000, 8, 15), 60_000);
-    assert.equal(getLotEndAfterBid(originalDeadline, 51_000, 8, 15), 66_000);
-    assert.equal(getLotEndAfterBid(66_000, 60_000, 8, 15), 75_000);
-    assert.equal(getLotEndAfterBid(500_000, 200_000, 180, 65), 380_000, "normal bid uses 180s reset");
-    assert.equal(getLotEndAfterBid(260_000, 200_000, 180, 65), 265_000, "bid inside 65s window resets to 65s");
+    assert.equal(getLotEndAfterBid(originalDeadline, 30_000, 15), originalDeadline);
+    assert.equal(getLotEndAfterBid(originalDeadline, 45_000, 15), originalDeadline, "exact threshold is not below the window");
+    assert.equal(getLotEndAfterBid(originalDeadline, 51_000, 15), 66_000);
+    assert.equal(getLotEndAfterBid(66_000, 60_000, 15), 75_000);
+    assert.equal(getLotEndAfterBid(500_000, 200_000, 65), 500_000, "normal bid preserves the 300s remaining");
+    assert.equal(getLotEndAfterBid(260_000, 200_000, 65), 265_000, "bid below the 65s window restores a 65s buffer");
 });
 
 test("increment validation is relative to the latest reference, not zero", () => {

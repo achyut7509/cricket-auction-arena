@@ -51,7 +51,7 @@ function AdminOverview() {
                 data: {
                     purse_limit: Number(config.purse_limit), squad_size: Number(config.squad_size),
                     reserve_players: Number(config.reserve_players), max_bidders: Number(config.max_bidders),
-                    bid_timer_seconds: Number(config.bid_timer_seconds), reset_timer_seconds: Number(config.reset_timer_seconds),
+                    bid_timer_seconds: Number(config.bid_timer_seconds),
                     sealed_duration_seconds: Number(config.sealed_duration_seconds), min_player_price: Number(config.min_player_price),
                     min_base_price: Number(config.min_base_price), max_base_price: Number(config.max_base_price),
                     points_win: Number(config.points_win), points_tie: Number(config.points_tie), points_loss: Number(config.points_loss),
@@ -102,7 +102,6 @@ function AdminOverview() {
                             <NumField label="Reserve players" value={config.reserve_players} onChange={(v) => set("reserve_players", v)} />
                             <NumField label="Max bidders" value={config.max_bidders} onChange={(v) => set("max_bidders", v)} />
                             <NumField label="Bid timer (s)" value={config.bid_timer_seconds} onChange={(v) => set("bid_timer_seconds", v)} />
-                            <NumField label="Reset timer (s)" value={config.reset_timer_seconds} onChange={(v) => set("reset_timer_seconds", v)} />
                             <NumField label="Sealed window (s)" value={config.sealed_duration_seconds} onChange={(v) => set("sealed_duration_seconds", v)} />
                             <NumField label="Minimum player price" value={config.min_player_price} onChange={(v) => set("min_player_price", v)} />
                             <NumField label="Minimum base price" value={config.min_base_price} onChange={(v) => set("min_base_price", v)} />

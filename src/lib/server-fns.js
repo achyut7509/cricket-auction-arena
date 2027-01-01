@@ -22,7 +22,6 @@ import {
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
 const DEFAULTS = {
     bidTimerSeconds: 60,
-    resetTimerSeconds: 10,
     sealedDurationSeconds: 30,
     minPlayerPrice: 20,
 };
@@ -140,7 +139,7 @@ function publicRoomState(room) {
     const fields = [
         "id", "room_code", "status", "auction_type", "current_lot_status", "current_lot_key",
         "current_lot_name", "current_lot_base", "current_high_bid", "current_high_bidder_id",
-        "current_high_bidder_name", "bid_count", "lot_ends_at", "hold_ends_at", "paused_remaining", "reset_timer_seconds", "bid_timer_seconds",
+        "current_high_bidder_name", "bid_count", "lot_ends_at", "hold_ends_at", "paused_remaining", "reset_timer_seconds", "bid_timer_seconds", "countdown_extension_seconds",
         "auction_version", "lot_seq", "sold_count", "unsold_count", "pool_size", "event_sequence",
         "last_bid_extended_at", "timer_extension_count", "base_bid_increment", "bid_increment_mode", "fixed_bid_increment",
         "allowed_bid_multipliers", "minimum_custom_bid_increment", "flexible_custom_bidding", "custom_bidding_enabled",
@@ -300,8 +299,8 @@ async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shoul
 }
 
 async function openLot(db, room, player, shouldBroadcast = true) {
-    // Open-bid lots use the host-configured initial timer. Accepted bids reset
-    // the clock using reset_timer_seconds, with the final-window override below.
+    // Open-bid lots use the host-configured initial countdown. Accepted bids
+    // preserve that deadline unless the late-bid buffer is triggered.
     const serverNow = Date.now();
     const deadline = room.auction_type === "sealed"
         ? serverNow + (room.sealed_duration_seconds || DEFAULTS.sealedDurationSeconds) * 1000
@@ -351,7 +350,7 @@ export const createRoom = createServerFn({ method: "POST" })
         reservePlayers: z.number().min(0).max(200),
         maxBidders: z.number().min(2).max(10),
         bidTimerSeconds: z.number().int().min(1).max(600),
-        resetTimerSeconds: z.number().int().min(1).max(600),
+        resetTimerSeconds: z.number().int().min(1).max(600).optional(),
         sealedDurationSeconds: z.number().min(5).max(300),
         minPlayerPrice: z.number().min(1).max(500),
         autoNominate: z.boolean().default(true),
@@ -475,7 +474,7 @@ export const createRoom = createServerFn({ method: "POST" })
             reserve_players: data.reservePlayers,
             pool_size: poolRows.length,
             bid_timer_seconds: data.bidTimerSeconds,
-            reset_timer_seconds: data.resetTimerSeconds,
+            reset_timer_seconds: data.resetTimerSeconds ?? data.bidTimerSeconds,
             sealed_duration_seconds: data.sealedDurationSeconds,
             min_player_price: data.minPlayerPrice,
             auto_nominate: data.autoNominate,

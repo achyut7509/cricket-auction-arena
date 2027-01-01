@@ -9,7 +9,6 @@ export const DEFAULTS = {
     reservePlayers: 30,
     purseLimit: 1000,
     bidTimerSeconds: 20,
-    resetTimerSeconds: 10,
     sealedDurationSeconds: 30,
     minPlayerPrice: 20,
     minBasePrice: 20,

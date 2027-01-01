@@ -188,18 +188,24 @@ export function isFinalRequiredSlot(minSquadSize, playersCount) {
     return Math.max(0, Number(minSquadSize || 0) - Number(playersCount || 0)) === 1;
 }
 
-/** Resolve the next open-bid deadline after an accepted bid. Normal bids use
- * the host's reset-after-bid duration; bids inside the final-window threshold
- * use the configured anti-sniping duration instead. Rejected bids never call it.
- */
-export function getLotEndAfterBid(currentEndsAt, now, resetSeconds = 10, finalWindowSeconds = 15) {
+export function isInsideFinalBidWindow(currentEndsAt, now, finalWindowSeconds = 15) {
     const end = Number(currentEndsAt) || 0;
     const serverNow = Number(now) || 0;
     const remaining = end - serverNow;
-    const resetValue = Number(resetSeconds);
-    const reset = Number.isFinite(resetValue) ? Math.min(600, Math.max(1, resetValue)) : 10;
     const finalValue = Number(finalWindowSeconds);
     const finalWindow = Number.isFinite(finalValue) ? Math.min(600, Math.max(0, finalValue)) : 15;
-    const inFinalWindow = remaining > 0 && finalWindow > 0 && remaining <= finalWindow * 1000;
-    return serverNow + (inFinalWindow ? finalWindow : reset) * 1000;
+    return remaining > 0 && finalWindow > 0 && remaining < finalWindow * 1000;
+}
+
+/** Accepted bids preserve the running deadline, except bids inside the final
+ * window, which restore the configured late-bid buffer. Rejected bids never call it.
+ */
+export function getLotEndAfterBid(currentEndsAt, now, finalWindowSeconds = 15) {
+    const end = Number(currentEndsAt) || 0;
+    const serverNow = Number(now) || 0;
+    const finalValue = Number(finalWindowSeconds);
+    const finalWindow = Number.isFinite(finalValue) ? Math.min(600, Math.max(0, finalValue)) : 15;
+    return isInsideFinalBidWindow(end, serverNow, finalWindow)
+        ? serverNow + finalWindow * 1000
+        : end;
 }

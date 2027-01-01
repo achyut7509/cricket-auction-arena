@@ -370,7 +370,13 @@ function AuctionView({
                                 <MiniStat label="Bidder" value={room.current_high_bidder_name || "—"} />
                                 <MiniStat label={room.auction_type === "sealed" ? "Sealed bids" : "Bids"} value={room.auction_type === "sealed" ? room.sealed_bid_count || 0 : room.bid_count || 0} />
                             </div>
-                            <p className="text-[9.5px] text-muted-foreground">Every valid bid resets the clock to {Number(room.reset_timer_seconds || 10)}s.</p>
+                            <p className="text-[9.5px] text-muted-foreground">
+                                {room.auction_type === "sealed"
+                                    ? `Sealed bidding window: ${Number(room.sealed_duration_seconds || 30)}s.`
+                                    : Number(room.countdown_extension_seconds ?? 15) > 0
+                                        ? `Clock starts at ${Number(room.bid_timer_seconds || 60)}s; bids below ${Number(room.countdown_extension_seconds ?? 15)}s restore that buffer.`
+                                        : `Clock starts at ${Number(room.bid_timer_seconds || 60)}s with no late-bid buffer.`}
+                            </p>
                         </>
                     ) : null}
 
