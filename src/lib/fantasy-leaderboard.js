@@ -104,6 +104,7 @@ function countRoleComposition(squad, eligibleRoles, requirements, minimumSquadSi
 function scoreComparator(a, b) {
     return b.performanceScore - a.performanceScore
         || b.totalFantasyPoints - a.totalFantasyPoints
+        || b.topPerformingPlayers - a.topPerformingPlayers
         || b.playerPerformanceScore - a.playerPerformanceScore
         || b.wins - a.wins
         || b.auctionEfficiencyScore - a.auctionEfficiencyScore
@@ -114,6 +115,7 @@ function scoreComparator(a, b) {
 function sameRankScore(a, b) {
     return a.performanceScore === b.performanceScore
         && a.totalFantasyPoints === b.totalFantasyPoints
+        && a.topPerformingPlayers === b.topPerformingPlayers
         && a.playerPerformanceScore === b.playerPerformanceScore
         && a.wins === b.wins
         && a.auctionEfficiencyScore === b.auctionEfficiencyScore
@@ -262,6 +264,7 @@ export function buildBidderLeaderboard({
             || numeric(performance.catches) > 0
             || numeric(performance.stumpings) > 0
             || numeric(performance.run_outs) > 0
+            || performance.is_playing_xi
             || performance.is_player_of_match;
         player.totalFantasyPoints += points;
         player.rawFantasyPoints += rawPoints;
@@ -350,6 +353,10 @@ export function buildBidderLeaderboard({
     const maxPossiblePoints = Math.max(0, teams.length - 1) * maxPointsPerMatch;
     const weights = scoringWeightsOrDefault(room.bidder_scoring_weights);
     const eligibleRoles = squads.map((player) => roleGroup(player.playing_role));
+    const tournamentIsFinal = expectedMatches > 0 && uniqueFixtures.size >= expectedMatches;
+    const topPlayerCount = (players) => players.filter((player) =>
+        (playerRatingById.get(`${player.participantId}:${player.playerKey}`) || 0) >= 80,
+    ).length;
 
     const draftRows = teams.map((team) => {
         const teamPlayers = [...(teamIndex.byTeam.get(team.id) || [])];
@@ -404,6 +411,7 @@ export function buildBidderLeaderboard({
             avatar: team.avatar || "",
             totalFantasyPoints: round(totals.totalFantasyPoints),
             playerPerformanceScore,
+            topPerformingPlayers: topPlayerCount(playerContributions),
             matchesPlayed: matchResult.played,
             ...matchResult,
             squadCompositionScore,
@@ -437,6 +445,15 @@ export function buildBidderLeaderboard({
                 .sort((a, b) => numeric(b.purchase_price) - numeric(a.purchase_price))[0]?.player_name || null,
             playerContributions: playerContributionRows,
             topPerformer: playerContributionRows[0] || null,
+            lowestPerformer: playerContributionRows[playerContributionRows.length - 1] || null,
+            contributingPlayers: playerContributions.filter((player) => player.totalFantasyPoints > 0).length,
+            averagePlayerPoints: playerContributions.length
+                ? round(playerContributions.reduce((sum, player) => sum + player.totalFantasyPoints, 0) / playerContributions.length)
+                : 0,
+            performanceTrend: [...totals.matchPoints.entries()].map(([matchId, points]) => ({
+                matchId,
+                fantasyPoints: round(points),
+            })),
             tournamentPosition: positionByTeam.get(team.id) || null,
             matchScores,
             teamPlayers,
@@ -481,8 +498,19 @@ export function buildBidderLeaderboard({
             key,
             { score: round(score), weight: weights[key], contribution: round(score * weights[key] / 100) },
         ]));
-        row.performanceScore = clamp(Object.entries(scoreBreakdown)
+        row.weightedPerformanceScore = clamp(Object.entries(scoreBreakdown)
             .reduce((sum, [key, score]) => sum + score * weights[key] / 100, 0));
+    }
+
+    const normalizationValue = (row) => tournamentIsFinal
+        ? row.totalFantasyPoints
+        : row.matchesPlayed > 0 ? row.totalFantasyPoints / row.matchesPlayed : 0;
+    const highestTeamFantasyPoints = Math.max(0, ...draftRows.map(normalizationValue));
+    for (const row of draftRows) {
+        row.performanceScore = highestTeamFantasyPoints > 0
+            ? clamp(normalizationValue(row) / highestTeamFantasyPoints * 100)
+            : 0;
+        row.scoreBasis = tournamentIsFinal ? "tournament_total" : "average_per_match";
     }
 
     draftRows.sort(scoreComparator);
@@ -497,6 +525,7 @@ export function buildBidderLeaderboard({
         return {
             ...publicRow,
             performanceScore: round(row.performanceScore),
+            weightedPerformanceScore: round(row.weightedPerformanceScore),
             playerPerformanceScore: round(row.playerPerformanceScore),
             matchPerformanceScore: round(row.matchPerformanceScore),
             squadCompositionScore: round(row.squadCompositionScore),
@@ -517,7 +546,7 @@ export function buildBidderLeaderboard({
         playerLeaderboard: playerRows,
         completedMatches: uniqueFixtures.size,
         expectedMatches,
-        isFinal: expectedMatches > 0 && uniqueFixtures.size >= expectedMatches,
+        isFinal: tournamentIsFinal,
         weights,
         calculationVersion: BIDDER_RATING_CALCULATION_VERSION,
     };

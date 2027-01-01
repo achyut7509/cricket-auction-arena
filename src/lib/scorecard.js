@@ -23,7 +23,7 @@ export function summarize(deliveries, upto) {
             inn.order.push(d.batter_key);
         }
         const bat = inn.batters.get(d.batter_key);
-        if (d.is_legal) bat.balls += 1;
+        if (d.is_legal || d.extra_type === "no-ball") bat.balls += 1;
         bat.runs += d.runs || 0;
         if (d.runs === 4) bat.fours += 1;
         if (d.runs === 6) bat.sixes += 1;

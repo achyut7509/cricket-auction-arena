@@ -20,7 +20,6 @@ import {
 } from "@/lib/fantasy-leaderboard";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
-const numericFantasyPoints = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
 const DEFAULTS = {
     bidTimerSeconds: 60,
     resetTimerSeconds: 10,
@@ -348,6 +347,7 @@ export const createRoom = createServerFn({ method: "POST" })
         squadSize: z.number().int().min(1).max(15),
         minSquadSize: z.number().int().min(1).max(15).optional(),
         maxSquadSize: z.number().int().min(1).max(15).optional(),
+        matchFormat: z.enum(["T20", "ODI", "Test"]).default("T20"),
         reservePlayers: z.number().min(0).max(200),
         maxBidders: z.number().min(2).max(10),
         bidTimerSeconds: z.number().int().min(1).max(600),
@@ -387,6 +387,8 @@ export const createRoom = createServerFn({ method: "POST" })
             return { ok: false, error: "Bidder leaderboard scoring weights must add up to exactly 100." };
         }
         const { computePool } = await import("@/lib/auction-engine.server");
+        const { getActiveScoringConfiguration } = await import("@/lib/scoring-config.server");
+        await getActiveScoringConfiguration(db, data.matchFormat);
         const minSquadSize = Number(data.minSquadSize ?? data.squadSize);
         const maxSquadSize = Number(data.maxSquadSize ?? data.squadSize);
         if (minSquadSize > maxSquadSize) return { ok: false, error: "Minimum squad size cannot exceed maximum squad size." };
@@ -497,7 +499,8 @@ export const createRoom = createServerFn({ method: "POST" })
             sold_count: 0,
             unsold_count: 0,
             matches_played: 0,
-            match_format: "T20",
+            match_format: data.matchFormat,
+            tournament_format: data.matchFormat,
             bidder_scoring_weights: bidderScoringWeights,
             tournament_expected_matches: 0,
             tournament_status: "NOT_STARTED",
@@ -1934,7 +1937,7 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
         roomCode: z.string(),
         teamAId: z.string(),
         teamBId: z.string(),
-        format: z.enum(["T10", "T20", "ODI"]).default("T20"),
+        format: z.enum(["T10", "T20", "ODI", "Test"]).default("T20"),
     }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
@@ -1976,10 +1979,18 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
         const pool = {};
         (poolPage.items || poolPage).forEach((p) => { pool[p.player_key] = p; });
         const { simulateMatch, MATCH_SIMULATION_VERSION } = await import("@/lib/match-sim.server");
-        const { FANTASY_DEFAULTS } = await import("@/lib/auction-engine.server");
+        const { calculatePlayerFantasyPoints } = await import("@/lib/fantasy-scoring");
+        const { getActiveScoringConfiguration } = await import("@/lib/scoring-config.server");
+        const scoringConfig = await getActiveScoringConfiguration(db, data.format);
 
         const existingPage = await db.entities.Match.filter({ room_id: room.id }, { limit: 1000 });
         const existingMatches = existingPage.items || existingPage;
+        const establishedFormat = room.tournament_format
+            || existingMatches.find((match) => match.format)?.format
+            || room.match_format;
+        if (establishedFormat && data.format !== establishedFormat) {
+            return { ok: false, error: `This tournament uses ${establishedFormat} scoring; all its fixtures must use the same format.` };
+        }
         const fixtureKey = [teamA.id, teamB.id].sort().join(":");
         if (existingMatches.some((match) =>
             match.fixture_key === fixtureKey
@@ -1995,7 +2006,49 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
             + (secondTeamIndex - firstTeamIndex);
         const seed = Math.floor(Math.random() * 1_000_000_000);
 
-        const result = simulateMatch({ teamA, teamB, squadA, squadB, pool, format: data.format, seed, fantasy: FANTASY_DEFAULTS });
+        const result = simulateMatch({ teamA, teamB, squadA, squadB, pool, format: data.format, seed });
+        const preliminaryScores = result.performances.map((performance) => ({
+            performance,
+            score: calculatePlayerFantasyPoints(
+                { ...performance, is_player_of_match: false },
+                data.format,
+                scoringConfig,
+            ),
+        }));
+        const playerOfMatch = preliminaryScores
+            .filter(({ performance }) => performance.is_playing_xi)
+            .sort((a, b) =>
+                b.score.totalFantasyPoints - a.score.totalFantasyPoints
+                || String(a.performance.player_name).localeCompare(String(b.performance.player_name)),
+            )[0]?.performance || null;
+        const squadByTeamAndPlayer = new Map(
+            [...squadA, ...squadB].map((player) => [`${player.participant_id}:${player.player_key}`, player]),
+        );
+        const perfRows = preliminaryScores.map(({ performance }) => {
+            const isPlayerOfMatch = performance.player_key === playerOfMatch?.player_key
+                && performance.participant_id === playerOfMatch?.participant_id;
+            const scored = calculatePlayerFantasyPoints(
+                { ...performance, is_player_of_match: isPlayerOfMatch },
+                data.format,
+                scoringConfig,
+            );
+            const squadPlayer = squadByTeamAndPlayer.get(`${performance.participant_id}:${performance.player_key}`);
+            const multiplier = squadPlayer?.is_captain ? 2 : squadPlayer?.is_vice_captain ? 1.5 : 1;
+            return {
+                ...performance,
+                is_player_of_match: isPlayerOfMatch,
+                raw_fantasy_points: scored.totalFantasyPoints,
+                fantasy_points: Math.round(scored.totalFantasyPoints * multiplier * 10) / 10,
+                captain_multiplier: multiplier,
+                scoring_breakdown: scored.breakdown,
+                scoring_categories: scored.categories,
+                scoring_config_id: scoringConfig.id,
+                scoring_version: scoringConfig.version,
+                strike_rate: scored.strikeRate,
+                economy_rate: scored.economyRate,
+                simulated: true,
+            };
+        });
 
         let match;
         try {
@@ -2005,8 +2058,15 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
                 fixture_key: fixtureKey,
                 simulation_version: MATCH_SIMULATION_VERSION,
                 bidder_rating_calculation_version: BIDDER_RATING_CALCULATION_VERSION,
+                scoring_config_id: scoringConfig.id,
+                scoring_config_version: scoringConfig.version,
+                scoring_configuration_snapshot: scoringConfig,
+                scoring_status: "CALCULATED",
+                simulated_statistics: true,
                 format: data.format,
                 overs_limit: result.oversLimit,
+                innings_count: result.inningsCount,
+                innings_summary: result.innings,
                 team_a_id: teamA.id, team_a_name: teamA.team_name,
                 team_b_id: teamB.id, team_b_name: teamB.team_name,
                 batting_first_id: result.innings1.participant_id,
@@ -2017,14 +2077,21 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
                 innings2_runs: result.innings2.runs,
                 innings2_wickets: result.innings2.wickets,
                 innings2_balls: result.innings2.balls,
-                target: result.innings1.runs + 1,
+                innings3_runs: result.innings3?.runs ?? null,
+                innings3_wickets: result.innings3?.wickets ?? null,
+                innings3_balls: result.innings3?.balls ?? null,
+                innings4_runs: result.innings4?.runs ?? null,
+                innings4_wickets: result.innings4?.wickets ?? null,
+                innings4_balls: result.innings4?.balls ?? null,
+                target: result.target,
                 result_text: result.resultText,
                 winner_id: result.winnerId,
                 winner_name: result.winnerName,
                 is_tie: result.isTie,
+                is_draw: result.isDraw,
                 is_no_result: false,
-                player_of_match_key: result.playerOfMatchKey,
-                player_of_match_name: result.playerOfMatchName,
+                player_of_match_key: playerOfMatch?.player_key || "",
+                player_of_match_name: playerOfMatch?.player_name || "",
                 delivery_count: result.deliveries.length,
                 seed,
             });
@@ -2039,24 +2106,11 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
         for (let i = 0; i < deliveryRows.length; i += 100) {
             await db.entities.MatchDelivery.bulkCreate(deliveryRows.slice(i, i + 100));
         }
-        const squadByTeamAndPlayer = new Map(
-            [...squadA, ...squadB].map((player) => [`${player.participant_id}:${player.player_key}`, player]),
-        );
-        const perfRows = result.performances.map((p) => {
-            const squadPlayer = squadByTeamAndPlayer.get(`${p.participant_id}:${p.player_key}`);
-            const multiplier = squadPlayer?.is_captain ? 2 : squadPlayer?.is_vice_captain ? 1.5 : 1;
-            const rawFantasyPoints = numericFantasyPoints(p.fantasy_points);
-            return {
-                ...p,
-                match_id: match.id,
-                room_id: room.id,
-                raw_fantasy_points: rawFantasyPoints,
-                captain_multiplier: multiplier,
-                fantasy_points: Math.round(rawFantasyPoints * multiplier * 10) / 10,
-            };
-        });
-        for (let i = 0; i < perfRows.length; i += 100) {
-            await db.entities.MatchPlayerPerformance.bulkCreate(perfRows.slice(i, i + 100));
+        const persistedPerformances = perfRows.map((performance) => ({
+            ...performance, match_id: match.id, room_id: room.id,
+        }));
+        for (let i = 0; i < persistedPerformances.length; i += 100) {
+            await db.entities.MatchPlayerPerformance.bulkCreate(persistedPerformances.slice(i, i + 100));
         }
 
         // points table
@@ -2066,38 +2120,48 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
             const row = table.find((r) => r.participant_id === team.id) || {
                 room_id: room.id, participant_id: team.id, team_name: team.team_name,
                 played: 0, wins: 0, losses: 0, ties: 0, no_results: 0, points: 0,
-                runs_for: 0, balls_faced: 0, runs_against: 0, balls_bowled: 0, net_run_rate: 0,
+                draws: 0, runs_for: 0, balls_faced: 0, runs_against: 0, balls_bowled: 0, net_run_rate: 0,
             };
             const next = {
                 played: (row.played || 0) + 1,
                 wins: (row.wins || 0) + (outcome === "win" ? 1 : 0),
                 losses: (row.losses || 0) + (outcome === "loss" ? 1 : 0),
                 ties: (row.ties || 0) + (outcome === "tie" ? 1 : 0),
+                draws: (row.draws || 0) + (outcome === "draw" ? 1 : 0),
                 no_results: row.no_results || 0,
-                points: (row.points || 0) + (outcome === "win" ? 2 : outcome === "tie" ? 1 : 0),
+                points: (row.points || 0) + (outcome === "win" ? 2 : outcome === "tie" || outcome === "draw" ? 1 : 0),
                 runs_for: (row.runs_for || 0) + scored,
-                balls_faced: (row.balls_faced || 0) + (isAllOut ? result.oversLimit * 6 : ballsFaced),
+                balls_faced: (row.balls_faced || 0) + (isAllOut && data.format !== "Test" ? result.oversLimit * 6 : ballsFaced),
                 runs_against: (row.runs_against || 0) + conceded,
-                balls_bowled: (row.balls_bowled || 0) + (opponentAllOut ? result.oversLimit * 6 : ballsBowled),
+                balls_bowled: (row.balls_bowled || 0) + (opponentAllOut && data.format !== "Test" ? result.oversLimit * 6 : ballsBowled),
             };
-            next.net_run_rate = Math.round(
-                (((next.runs_for / Math.max(next.balls_faced, 1)) - (next.runs_against / Math.max(next.balls_bowled, 1))) * 6) * 1000,
-            ) / 1000;
+            if (data.format !== "Test") {
+                next.net_run_rate = Math.round(
+                    (((next.runs_for / Math.max(next.balls_faced, 1)) - (next.runs_against / Math.max(next.balls_bowled, 1))) * 6) * 1000,
+                ) / 1000;
+            }
             if (row.id) await db.entities.PointsTable.update(row.id, next);
             else await db.entities.PointsTable.create({ ...row, ...next });
         };
 
-        const i1 = result.innings1;
-        const i2 = result.innings2;
-        const aBattingFirst = i1.participant_id === teamA.id;
-        const outcomeA = result.isTie ? "tie" : result.winnerId === teamA.id ? "win" : "loss";
-        const outcomeB = result.isTie ? "tie" : result.winnerId === teamB.id ? "win" : "loss";
-        await upsert(teamA, aBattingFirst ? i1.runs : i2.runs, aBattingFirst ? i2.runs : i1.runs,
-            aBattingFirst ? i1.balls : i2.balls, aBattingFirst ? i2.balls : i1.balls,
-            aBattingFirst ? i1.allOut : i2.allOut, aBattingFirst ? i2.allOut : i1.allOut, outcomeA);
-        await upsert(teamB, aBattingFirst ? i2.runs : i1.runs, aBattingFirst ? i1.runs : i2.runs,
-            aBattingFirst ? i2.balls : i1.balls, aBattingFirst ? i1.balls : i2.balls,
-            aBattingFirst ? i2.allOut : i1.allOut, aBattingFirst ? i1.allOut : i2.allOut, outcomeB);
+        const totalsByTeam = new Map([
+            [teamA.id, { runs: 0, balls: 0, allOut: false }],
+            [teamB.id, { runs: 0, balls: 0, allOut: false }],
+        ]);
+        result.innings.forEach((innings) => {
+            const totals = totalsByTeam.get(innings.participant_id);
+            totals.runs += innings.runs;
+            totals.balls += innings.balls;
+            totals.allOut = totals.allOut || innings.allOut;
+        });
+        const aTotals = totalsByTeam.get(teamA.id);
+        const bTotals = totalsByTeam.get(teamB.id);
+        const outcomeA = result.isDraw ? "draw" : result.isTie ? "tie" : result.winnerId === teamA.id ? "win" : "loss";
+        const outcomeB = result.isDraw ? "draw" : result.isTie ? "tie" : result.winnerId === teamB.id ? "win" : "loss";
+        await upsert(teamA, aTotals.runs, bTotals.runs, aTotals.balls, bTotals.balls,
+            aTotals.allOut, bTotals.allOut, outcomeA);
+        await upsert(teamB, bTotals.runs, aTotals.runs, bTotals.balls, aTotals.balls,
+            bTotals.allOut, aTotals.allOut, outcomeB);
 
         const expectedMatches = Math.floor(teams.length * (teams.length - 1) / 2);
         const completedFixtureCount = new Set([
@@ -2132,13 +2196,14 @@ export const getMatch = createServerFn({ method: "POST" })
         if (!room || (!me && room.host_user_id !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN")) {
             return { ok: false, error: "You are not in this room." };
         }
-        const deliveriesPage = await db.entities.MatchDelivery.filter({ match_id: match.id }, { sort: "sequence", limit: 700 });
+        const deliveriesPage = await db.entities.MatchDelivery.filter({ match_id: match.id }, { sort: "sequence", limit: 5000 });
         const perfPage = await db.entities.MatchPlayerPerformance.filter({ match_id: match.id }, { limit: 30 });
         return {
             ok: true,
             serverNow: Date.now(),
             match,
             room,
+            isAdmin: context.user.role === "admin" || context.user.role === "GLOBAL_SUPER_ADMIN",
             deliveries: deliveriesPage.items || deliveriesPage,
             performances: perfPage.items || perfPage,
         };
@@ -2152,12 +2217,55 @@ export const getRoomLeaderboard = createServerFn({ method: "POST" })
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
         const me = await myParticipant(db, room, context.user.id);
-        if (!me && room.host_user_id !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN") {
+        if (!me && !canControlRoom(room, context.user)) {
             return { ok: false, error: "You are not in this room." };
         }
 
         const result = await persistLeaderboardSnapshot(db, room.id);
         return { ok: true, ...result };
+    });
+
+export const getRoomScoringRules = createServerFn({ method: "POST" })
+    .middleware([requireUser])
+    .validator(codeArg)
+    .handler(async ({ data, context }) => {
+       const db = context.getDB().asServiceRole;
+       const room = await loadRoom(db, data.roomCode);
+       if (!room) return { ok: false, error: "Room not found." };
+       const me = await myParticipant(db, room, context.user.id);
+       if (!me && !canControlRoom(room, context.user)) {
+           return { ok: false, error: "You are not in this room." };
+       }
+       const { listScoringConfigurations } = await import("@/lib/scoring-config.server");
+       const configurations = await listScoringConfigurations(db);
+       const activeByFormat = new Map();
+       for (const configuration of configurations.filter((row) =>
+           row.is_active && ["T20", "ODI", "Test"].includes(row.format),
+       )) {
+           const current = activeByFormat.get(configuration.format);
+           if (!current || Number(configuration.version) > Number(current.version)) {
+               activeByFormat.set(configuration.format, configuration);
+           }
+       }
+       return { ok: true, configurations: [...activeByFormat.values()] };
+    });
+
+export const getAvailableScoringRules = createServerFn({ method: "POST" })
+    .middleware([requireUser])
+    .handler(async ({ context }) => {
+       const db = context.getDB().asServiceRole;
+       const { listScoringConfigurations } = await import("@/lib/scoring-config.server");
+       const configurations = await listScoringConfigurations(db);
+       const activeByFormat = new Map();
+       for (const configuration of configurations.filter((row) =>
+           row.is_active && ["T20", "ODI", "Test"].includes(row.format),
+       )) {
+           const current = activeByFormat.get(configuration.format);
+           if (!current || Number(configuration.version) > Number(current.version)) {
+               activeByFormat.set(configuration.format, configuration);
+           }
+       }
+       return { ok: true, configurations: [...activeByFormat.values()] };
     });
 
 export const getRoomResults = createServerFn({ method: "POST" })

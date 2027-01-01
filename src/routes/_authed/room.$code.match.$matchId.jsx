@@ -1,8 +1,10 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
 import { ArrowLeft, FastForward, Pause, Play, RotateCcw } from "lucide-react";
 import { getMatch } from "@/lib/server-fns";
+import { recalculateMatchFantasyScores } from "@/lib/admin-fns";
 import { summarize, runRate } from "@/lib/scorecard";
 import { SectionCard } from "@/components/common/Kit";
 import { Button } from "@/components/ui/button";
@@ -23,11 +25,19 @@ const SPEEDS = [
 function MatchDetailPage() {
     const { code, matchId } = Route.useParams();
     const load = useServerFn(getMatch);
+    const recalculate = useServerFn(recalculateMatchFantasyScores);
     const [data, setData] = useState(null);
     const [error, setError] = useState("");
     const [index, setIndex] = useState(0);
     const [playing, setPlaying] = useState(true);
     const [speed, setSpeed] = useState("normal");
+    const [recalculating, setRecalculating] = useState(false);
+
+    const refreshMatch = async () => {
+        const result = await load({ data: { matchId } });
+        if (!result.ok) throw new Error(result.error || "Could not load the match.");
+        setData(result);
+    };
 
     useEffect(() => {
         let alive = true;
@@ -56,6 +66,23 @@ function MatchDetailPage() {
     const view = useMemo(() => summarize(deliveries, index || 1), [deliveries, index]);
     const currentInnings = view.innings[view.innings.length - 1];
     const done = index >= total;
+    const inningCount = data?.match?.innings_count || 2;
+    const recalculateScores = async () => {
+        setRecalculating(true);
+        try {
+            const result = await recalculate({ data: { matchId } });
+            if (!result.ok) {
+                setError(result.error || "Could not recalculate scores.");
+                return;
+            }
+            await refreshMatch();
+            toast.success(`Recalculated ${result.updated} player scores.`);
+        } catch (recalculateError) {
+            setError(recalculateError.message || "Could not recalculate scores.");
+        } finally {
+            setRecalculating(false);
+        }
+    };
 
     if (error) return <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-5 text-sm text-destructive">{error}</div>;
     if (!data) return <div className="space-y-3"><Skeleton className="h-24 rounded-xl" /><Skeleton className="h-72 rounded-xl" /></div>;
@@ -98,15 +125,16 @@ function MatchDetailPage() {
                 </div>
 
                 <div className="grid gap-4 p-4 sm:grid-cols-2">
-                    {[1, 2].map((n) => {
+                    {Array.from({ length: inningCount }, (_, index) => index + 1).map((n) => {
                         const inn = view.innings.find((i) => i.number === n);
+                        const summary = match.innings_summary?.[n - 1];
                         const isCurrent = currentInnings?.number === n && !done;
                         return (
                             <div key={n} className={cn("rounded-lg border px-3 py-2.5", isCurrent ? "border-primary/50 bg-primary/[0.06]" : "border-border/60 bg-background/30")}>
-                                <p className="truncate text-[11.5px] text-muted-foreground">{inn?.team || (n === 1 ? match.batting_first_id === match.team_a_id ? match.team_a_name : match.team_b_name : "")}</p>
+                                <p className="truncate text-[11.5px] text-muted-foreground">{inn?.team || summary?.team_name || "—"}</p>
                                 <p className="num mt-0.5 font-display text-2xl font-semibold">
-                                    {inn?.runs ?? 0}/{inn?.wickets ?? 0}
-                                    <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">({inn?.oversText || "0.0"})</span>
+                                    {inn?.runs ?? summary?.runs ?? 0}/{inn?.wickets ?? summary?.wickets ?? 0}
+                                    <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">({inn?.oversText || summary?.overs || "0.0"})</span>
                                 </p>
                                 <p className="text-[11px] text-muted-foreground">CRR {runRate(inn?.runs || 0, inn?.balls || 0)}</p>
                             </div>
@@ -114,9 +142,9 @@ function MatchDetailPage() {
                     })}
                 </div>
 
-                {match.target && !done ? (
+                {match.target && !done && currentInnings?.number === inningCount ? (
                     <p className="border-t border-border/60 px-4 py-2 text-[12px] text-accent">
-                        {view.innings[1]?.team || match.team_b_name} need {Math.max(0, match.target - (view.innings[1]?.runs || 0))} from {Math.max(0, match.overs_limit * 6 - (view.innings[1]?.balls || 0))} balls
+                        {currentInnings?.team || match.team_b_name} need {Math.max(0, match.target - (currentInnings?.runs || 0))} from {Math.max(0, match.overs_limit * 6 - (currentInnings?.balls || 0))} balls
                     </p>
                 ) : null}
 
@@ -164,6 +192,7 @@ function MatchDetailPage() {
                     <div className="border-t border-primary/40 bg-primary/10 px-4 py-3">
                         <p className="font-heading text-sm font-semibold text-primary">{match.result_text}</p>
                         <p className="mt-0.5 text-[11.5px] text-muted-foreground">Player of the match: {match.player_of_match_name}</p>
+                        {match.simulated_statistics ? <p className="mt-1 text-[10px] uppercase tracking-wider text-accent">Simulated match · not real-world match statistics</p> : null}
                     </div>
                 ) : null}
             </div>
@@ -219,25 +248,60 @@ function MatchDetailPage() {
             </div>
 
             {done ? (
-                <SectionCard className="mt-4" title="Fantasy points" bodyClassName="p-0">
+                <SectionCard
+                    className="mt-4"
+                    title="Fantasy points"
+                    subtitle={`${match.format} scoring v${match.scoring_config_version ?? "legacy"}${match.simulated_statistics ? " · Simulated statistics" : ""}`}
+                    bodyClassName="p-0"
+                    actions={data.isAdmin ? (
+                        <Button size="sm" variant="outline" disabled={recalculating} onClick={recalculateScores}>
+                            {recalculating ? "Recalculating…" : "Recalculate scores"}
+                        </Button>
+                    ) : null}
+                >
                     <div className="overflow-x-auto">
-                        <table className="w-full min-w-[560px] text-[12px]">
+                        <table className="w-full min-w-[860px] text-[11.5px]">
                             <thead>
                                 <tr className="border-b border-border/60 text-left text-[9.5px] uppercase tracking-wider text-muted-foreground">
                                     <th className="px-3 py-1.5">Player</th><th className="px-2 py-1.5">Team</th>
-                                    <th className="px-2 py-1.5 text-right">R</th><th className="px-2 py-1.5 text-right">W</th>
+                                    <th className="px-2 py-1.5 text-right">R</th><th className="px-2 py-1.5 text-right">B</th>
+                                    <th className="px-2 py-1.5 text-right">4s</th><th className="px-2 py-1.5 text-right">6s</th>
+                                    <th className="px-2 py-1.5 text-right">W</th><th className="px-2 py-1.5 text-right">Dots</th>
+                                    <th className="px-2 py-1.5 text-right">Econ</th><th className="px-2 py-1.5 text-right">C/RO/St</th>
                                     <th className="px-3 py-1.5 text-right">Points</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-border/40">
                                 {(data.performances || []).slice().sort((a, b) => b.fantasy_points - a.fantasy_points).map((p) => (
-                                    <tr key={p.id} className={p.is_player_of_match ? "bg-accent/[0.06]" : ""}>
-                                        <td className="px-3 py-1.5 truncate">{p.player_name}{p.is_player_of_match ? <span className="ml-1.5 rounded bg-accent/15 px-1 text-[9px] uppercase text-accent">POTM</span> : null}</td>
-                                        <td className="px-2 py-1.5 text-muted-foreground">{p.team_name}</td>
-                                        <td className="px-2 py-1.5 text-right num">{p.runs}</td>
-                                        <td className="px-2 py-1.5 text-right num">{p.wickets}</td>
-                                        <td className="px-3 py-1.5 text-right num font-semibold text-primary">{p.fantasy_points}</td>
-                                    </tr>
+                                    <Fragment key={p.id}>
+                                        <tr className={p.is_player_of_match ? "bg-accent/[0.06]" : ""}>
+                                            <td className="px-3 py-1.5 truncate">{p.player_name}{p.is_player_of_match ? <span className="ml-1.5 rounded bg-accent/15 px-1 text-[9px] uppercase text-accent">POTM</span> : null}</td>
+                                            <td className="px-2 py-1.5 text-muted-foreground">{p.team_name}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.runs}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.balls}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.fours}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.sixes}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.wickets}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.dot_balls}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.economy_rate ?? "—"}</td>
+                                            <td className="px-2 py-1.5 text-right num">{p.catches}/{p.run_outs}/{p.stumpings}</td>
+                                            <td className="px-3 py-1.5 text-right num font-semibold text-primary">{p.fantasy_points}</td>
+                                        </tr>
+                                        <tr>
+                                            <td colSpan={11} className="px-3 py-1.5">
+                                                <details>
+                                                    <summary className="cursor-pointer text-[10.5px] text-muted-foreground">Scoring breakdown · raw {p.raw_fantasy_points} × {p.captain_multiplier} = {p.fantasy_points}</summary>
+                                                    <div className="mt-2 grid grid-cols-2 gap-1 text-[10px] sm:grid-cols-4">
+                                                        {Object.entries(p.scoring_breakdown || {}).map(([category, points]) => (
+                                                            <span key={category} className="flex justify-between gap-2 rounded bg-secondary/30 px-2 py-1">
+                                                                <span className="text-muted-foreground">{category}</span><span className="num">{points}</span>
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                </details>
+                                            </td>
+                                        </tr>
+                                    </Fragment>
                                 ))}
                             </tbody>
                         </table>

@@ -51,6 +51,13 @@ function MatchHubPage() {
         setViceCaptainKey(state.mySquad.find((player) => player.is_vice_captain)?.player_key || "");
     }, [state?.mySquad]);
 
+    useEffect(() => {
+        const tournamentFormat = state?.room?.tournament_format || state?.room?.match_format;
+        if (tournamentFormat && ["T10", "T20", "ODI", "Test"].includes(tournamentFormat)) {
+            setFormat(tournamentFormat);
+        }
+    }, [state?.room?.tournament_format, state?.room?.match_format]);
+
     const saveLeadership = async () => {
         setError("");
         const orderedKeys = [...(state?.mySquad || [])]
@@ -114,7 +121,12 @@ function MatchHubPage() {
                 eyebrow="Simulation"
                 title="Match centre"
                 description="Every delivery is simulated on the server from the player statistics imported and maintained by the Host."
-                actions={<Button asChild size="sm" variant="outline"><Link to="/room/$code/points" params={{ code }}><Trophy className="h-3.5 w-3.5" /> Leaderboards</Link></Button>}
+                actions={
+                    <div className="flex gap-2">
+                        <Button asChild size="sm" variant="outline"><Link to="/room/$code/scoring" params={{ code }}>Scoring rules</Link></Button>
+                        <Button asChild size="sm" variant="outline"><Link to="/room/$code/points" params={{ code }}><Trophy className="h-3.5 w-3.5" /> Leaderboards</Link></Button>
+                    </div>
+                }
             />
 
             {!ready ? (
@@ -179,11 +191,12 @@ function MatchHubPage() {
                                 <div className="space-y-1.5">
                                     <p className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Format</p>
                                     <Select value={format} onValueChange={setFormat}>
-                                        <SelectTrigger><SelectValue /></SelectTrigger>
+                                        <SelectTrigger disabled={!!(room.tournament_format || room.match_format)}><SelectValue /></SelectTrigger>
                                         <SelectContent>
                                             <SelectItem value="T10">T10 — 10 overs</SelectItem>
                                             <SelectItem value="T20">T20 — 20 overs</SelectItem>
                                             <SelectItem value="ODI">ODI — 50 overs</SelectItem>
+                                            <SelectItem value="Test">Test — four innings</SelectItem>
                                         </SelectContent>
                                     </Select>
                                 </div>

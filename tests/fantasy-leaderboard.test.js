@@ -67,6 +67,8 @@ test("scores only owned players from completed matches and applies multiplier-ad
     assert.equal(ashTeam.playerContributions.some((player) => player.name === "Not Purchased"), false);
     assert.ok(ashTeam.performanceScore >= 0 && ashTeam.performanceScore <= 100);
     assert.ok(bilalTeam.performanceScore >= 0 && bilalTeam.performanceScore <= 100);
+    assert.equal(ashTeam.performanceScore, 100);
+    assert.equal(bilalTeam.performanceScore, 66.67);
     assert.equal(result.playerLeaderboard.length, 3);
     assert.equal(result.playerLeaderboard.find((player) => player.playerKey === "p1").matchesPlayed, 2);
     assert.equal(result.playerLeaderboard.find((player) => player.playerKey === "p1").runs, 75);
@@ -83,7 +85,7 @@ test("uses creator weights for the final rating and shares exactly tied ranks", 
     };
     const result = calculate({ room: { min_squad_size: 1, tournament_expected_matches: 2, bidder_scoring_weights: weights } });
     for (const row of result.leaderboard) {
-        assert.equal(row.performanceScore, row.playerPerformanceScore);
+        assert.equal(row.weightedPerformanceScore, row.playerPerformanceScore);
     }
 
     const tied = buildBidderLeaderboard({
@@ -133,6 +135,28 @@ test("publishes no ratings before a completed match exists", () => {
         squads,
         playerPool: [],
         room: {},
+    });
+
+    test("assigns zero when every team scores zero and ranks using equal aggregate fixture sets", () => {
+        const result = buildBidderLeaderboard({
+            participants: teams,
+            matches: [
+                { id: "m1", status: "completed", team_a_id: "a", team_b_id: "b" },
+                { id: "m2", status: "completed", team_a_id: "a", team_b_id: "b" },
+            ],
+            performances: [
+                { match_id: "m1", participant_id: "a", player_key: "p1", fantasy_points: 0 },
+                { match_id: "m1", participant_id: "b", player_key: "p3", fantasy_points: 0 },
+                { match_id: "m2", participant_id: "a", player_key: "p1", fantasy_points: 0 },
+                { match_id: "m2", participant_id: "b", player_key: "p3", fantasy_points: 0 },
+            ],
+            pointsTable: [],
+            squads,
+            playerPool: [],
+            room: { min_squad_size: 1, tournament_expected_matches: 2 },
+        });
+        assert.deepEqual(result.leaderboard.map((row) => row.performanceScore), [0, 0]);
+        assert.deepEqual(result.leaderboard.map((row) => row.rank), [1, 1]);
     });
     assert.deepEqual(result.leaderboard, []);
     assert.equal(result.expectedMatches, 1);

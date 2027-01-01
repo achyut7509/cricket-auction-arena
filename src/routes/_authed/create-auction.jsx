@@ -2,7 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { AlertTriangle, ArrowRight, CheckCircle2, Loader2, Users } from "lucide-react";
-import { createRoom, previewPool } from "@/lib/server-fns";
+import { createRoom, getAvailableScoringRules, previewPool } from "@/lib/server-fns";
 import { PageHeader, SectionCard } from "@/components/common/Kit";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,10 +21,12 @@ function CreateAuctionPage() {
     const navigate = useNavigate();
     const create = useServerFn(createRoom);
     const preview = useServerFn(previewPool);
+    const loadScoringRules = useServerFn(getAvailableScoringRules);
 
     const [form, setForm] = useState({
         name: "", description: "", teamName: "",
         auctionType: "open", visibility: "private",
+        matchFormat: "T20",
         purseLimit: 1000, squadSize: 11, minSquadSize: 11, maxSquadSize: 11, reservePlayers: 30, maxBidders: 10,
         bidTimerSeconds: 60, resetTimerSeconds: 10, sealedDurationSeconds: 30,
         minPlayerPrice: 20, autoNominate: true,
@@ -43,6 +45,7 @@ function CreateAuctionPage() {
     const [checking, setChecking] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
+    const [scoringConfigurations, setScoringConfigurations] = useState([]);
 
     const set = (patch) => setForm((f) => ({ ...f, ...patch }));
     const poolRequirement = useMemo(() => calculatePoolRequirement({
@@ -57,7 +60,10 @@ function CreateAuctionPage() {
         localClient.entities.PlayerMaster.list({ sort: "full_name", limit: 5000 })
             .then((page) => setPlayers((page.items || page).filter((p) => p.is_archived !== true && p.is_active !== false)))
             .catch(() => setPlayers([]));
-    }, []);
+        loadScoringRules()
+            .then((result) => { if (result.ok) setScoringConfigurations(result.configurations); })
+            .catch(() => setScoringConfigurations([]));
+    }, [loadScoringRules]);
 
     useEffect(() => {
         let alive = true;
@@ -77,6 +83,7 @@ function CreateAuctionPage() {
     }, [preview, form.playerSelection, form.selectedPlayerIds]);
 
     const shortfall = available != null ? poolRequirement.shortage : 0;
+    const selectedScoring = scoringConfigurations.find((configuration) => configuration.format === form.matchFormat);
 
     const submit = async () => {
         setError("");
@@ -187,6 +194,64 @@ function CreateAuctionPage() {
                                 </Select>
                             </Field>
                         </div>
+                    </SectionCard>
+
+                    <SectionCard title="Tournament format and scoring" subtitle="The chosen format is used for every fixture and its active scoring version is saved with each completed match.">
+                        <div className="grid gap-2 sm:grid-cols-3">
+                            {[
+                                ["T20", "20 overs · fast-paced scoring and short-format rate thresholds."],
+                                ["ODI", "50 overs · uses its own active scoring configuration."],
+                                ["Test", "Four innings · long-form simulation with draw and follow-on outcomes."],
+                            ].map(([value, description]) => (
+                                <button
+                                    key={value}
+                                    type="button"
+                                    aria-pressed={form.matchFormat === value}
+                                    onClick={() => set({ matchFormat: value })}
+                                    className={cn(
+                                        "rounded-lg border p-3 text-left transition",
+                                        form.matchFormat === value ? "border-primary/50 bg-primary/10" : "border-border/60 bg-secondary/20",
+                                    )}
+                                >
+                                    <span className="font-heading text-sm font-semibold">{value}</span>
+                                    <span className="mt-1 block text-[10.5px] leading-relaxed text-muted-foreground">{description}</span>
+                                </button>
+                            ))}
+                        </div>
+                        {selectedScoring ? (
+                            <div className="mt-3 rounded-lg border border-border/60 bg-background/50 p-3">
+                                <p className="text-[11px] font-semibold">{selectedScoring.configuration_name} · v{selectedScoring.version}</p>
+                                <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                                    {[
+                                        ["Batting", selectedScoring.batting_rules],
+                                        ["Bowling", selectedScoring.bowling_rules],
+                                        ["Fielding", selectedScoring.fielding_rules],
+                                    ].map(([group, rules]) => (
+                                        <div key={group}>
+                                            <p className="text-[9.5px] uppercase tracking-wider text-muted-foreground">{group}</p>
+                                            <div className="mt-1 space-y-0.5">
+                                                {Object.entries(rules || {})
+                                                    .filter(([, value]) => typeof value === "number")
+                                                    .map(([key, value]) => (
+                                                        <p key={key} className="flex justify-between gap-2 text-[10px]">
+                                                            <span className="truncate text-muted-foreground">{key.replaceAll("_", " ")}</span>
+                                                            <span className={value < 0 ? "text-destructive" : "text-emerald-500"}>{value > 0 ? `+${value}` : value}</span>
+                                                        </p>
+                                                    ))}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                                <p className="mt-2 text-[10px] text-muted-foreground">
+                                    Rate thresholds and milestones are versioned with the match.
+                                    {selectedScoring.minimum_overs_for_economy == null
+                                        ? " Economy-rate scoring is disabled until an administrator configures its minimum-over eligibility."
+                                        : ` Economy-rate eligibility begins at ${selectedScoring.minimum_overs_for_economy} overs.`}
+                                </p>
+                            </div>
+                        ) : (
+                            <p className="mt-3 text-[11px] text-muted-foreground">Scoring defaults are being loaded. Format selection is still saved with the room.</p>
+                        )}
                     </SectionCard>
 
                     <SectionCard title="Player pool">

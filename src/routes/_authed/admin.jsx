@@ -13,6 +13,7 @@ const TABS = [
     { to: "/admin", label: "Overview", icon: Settings2 },
     { to: "/admin/import", label: "Import", icon: Upload },
     { to: "/admin/players", label: "Players", icon: Database },
+    { to: "/admin/scoring", label: "Scoring", icon: Settings2 },
     { to: "/admin/rooms", label: "Rooms", icon: Gavel },
 ];
 
@@ -41,11 +42,13 @@ function AdminLayout() {
         );
     }
 
-    if (isHost && !["/admin/players", "/admin/rooms"].includes(pathname)) {
+    if (isHost && !["/admin/players", "/admin/rooms", "/admin/scoring"].includes(pathname)) {
         return <p className="text-center text-sm text-muted-foreground">Opening Global Super Admin dashboard…</p>;
     }
 
-    const tabs = isHost ? TABS.filter(({ to }) => ["/admin/players", "/admin/rooms"].includes(to)) : TABS.filter(({ to }) => to !== "/admin/rooms");
+    const tabs = isHost
+        ? TABS.filter(({ to }) => ["/admin/players", "/admin/rooms", "/admin/scoring"].includes(to))
+        : TABS.filter(({ to }) => to !== "/admin/rooms");
 
     return (
         <div>

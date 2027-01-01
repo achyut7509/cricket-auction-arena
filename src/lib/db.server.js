@@ -1,7 +1,7 @@
 import { getLotEndAfterBid } from "@/lib/bid-rules";
 import { env } from 'cloudflare:workers';
 
-const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','TeamSquad','TournamentLeaderboardSnapshot','User'];
+const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','ScoringConfiguration','TeamSquad','TournamentLeaderboardSnapshot','User'];
 const HOST_USERNAME = 'host@123';
 const HOST_EMAIL = 'host@local.invalid';
 const HOST_PASSWORD = env.SUPER_ADMIN_PASSWORD || env.HOST_ADMIN_PASSWORD || ''; 
@@ -110,6 +110,11 @@ async function ensureEntityTable(D, table) {
         await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_tournament_leaderboard_snapshot_unique_idx
           ON entity_tournamentleaderboardsnapshot(json_extract(data, '$.room_id'), json_extract(data, '$.completed_matches'))
           WHERE json_extract(data, '$.room_id') IS NOT NULL AND json_extract(data, '$.completed_matches') IS NOT NULL`).run();
+      }
+      if (table === 'entity_scoringconfiguration') {
+        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_scoring_configuration_version_unique_idx
+          ON entity_scoringconfiguration(json_extract(data, '$.format'), json_extract(data, '$.version'))
+          WHERE json_extract(data, '$.format') IS NOT NULL AND json_extract(data, '$.version') IS NOT NULL`).run();
       }
     })().catch((error) => { entitySchemaReady.delete(table); throw error; });
     entitySchemaReady.set(table, pending);

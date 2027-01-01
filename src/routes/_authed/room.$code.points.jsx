@@ -58,8 +58,10 @@ function PointsPage() {
     if (error) return <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-5 text-sm text-destructive">{error}</div>;
     if (!state) return <div className="space-y-3"><Skeleton className="h-12 rounded-xl" /><Skeleton className="h-64 rounded-xl" /></div>;
 
+    const testTournament = (state.matches || []).some((match) => match.format === "Test");
     const rows = (state.pointsTable || []).slice().sort(
-        (a, b) => (b.points || 0) - (a.points || 0) || (b.net_run_rate || 0) - (a.net_run_rate || 0),
+        (a, b) => (b.points || 0) - (a.points || 0)
+            || (testTournament ? (b.wins || 0) - (a.wins || 0) : (b.net_run_rate || 0) - (a.net_run_rate || 0)),
     );
     const fantasyRows = state.leaderboard || [];
     const podium = fantasyRows.slice(0, 3);
@@ -84,7 +86,7 @@ function PointsPage() {
                 actions={<Button asChild size="sm" variant="outline"><Link to="/room/$code/match" params={{ code }}>Match centre</Link></Button>}
             />
 
-            <SectionCard title="Cricket points table" subtitle="Win 2, tie 1. Ranked by points, then net run rate.">
+            <SectionCard title="Cricket points table" subtitle={testTournament ? "Win 2, draw or tie 1. Test standings do not use net run rate." : "Win 2, tie 1. Ranked by points, then net run rate."}>
                 {rows.length === 0 ? (
                     <div className="py-8 text-center">
                         <Trophy className="mx-auto h-6 w-6 text-muted-foreground/60" />
@@ -98,9 +100,10 @@ function PointsPage() {
                                     <th className="px-4 py-2">#</th><th className="px-2 py-2">Team</th>
                                     <th className="px-2 py-2 text-right">P</th><th className="px-2 py-2 text-right">W</th>
                                     <th className="px-2 py-2 text-right">L</th><th className="px-2 py-2 text-right">T</th>
-                                    <th className="px-2 py-2 text-right">NR</th><th className="px-2 py-2 text-right">Pts</th>
+                                    <th className="px-2 py-2 text-right">D</th><th className="px-2 py-2 text-right">NR</th>
+                                    <th className="px-2 py-2 text-right">Pts</th>
                                     <th className="px-2 py-2 text-right">For</th><th className="px-2 py-2 text-right">Against</th>
-                                    <th className="px-4 py-2 text-right">NRR</th>
+                                    <th className="px-4 py-2 text-right">{testTournament ? "Tie-break" : "NRR"}</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-border/50">
@@ -112,11 +115,12 @@ function PointsPage() {
                                         <td className="px-2 py-2 text-right num">{r.wins || 0}</td>
                                         <td className="px-2 py-2 text-right num">{r.losses || 0}</td>
                                         <td className="px-2 py-2 text-right num">{r.ties || 0}</td>
+                                        <td className="px-2 py-2 text-right num">{r.draws || 0}</td>
                                         <td className="px-2 py-2 text-right num">{r.no_results || 0}</td>
                                         <td className="px-2 py-2 text-right num font-semibold text-primary">{r.points || 0}</td>
                                         <td className="px-2 py-2 text-right num text-muted-foreground">{r.runs_for || 0}</td>
                                         <td className="px-2 py-2 text-right num text-muted-foreground">{r.runs_against || 0}</td>
-                                        <td className="px-4 py-2 text-right num">{(r.net_run_rate || 0).toFixed(3)}</td>
+                                        <td className="px-4 py-2 text-right num">{testTournament ? r.wins || 0 : (r.net_run_rate || 0).toFixed(3)}</td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -127,7 +131,7 @@ function PointsPage() {
 
             <SectionCard
                 title="Bidder performance leaderboard"
-                subtitle="Separate from cricket standings: rates auction team-building and player output."
+                subtitle="Separate from cricket standings: team fantasy points are normalized out of 100."
                 className="mt-4"
             >
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/20 px-3 py-2">
@@ -139,7 +143,7 @@ function PointsPage() {
                     </p>
                 </div>
                 <p className="mb-3 text-[11.5px] text-muted-foreground">
-                    Overall rating = normalized category scores × creator-configured weights (total 100). Player, match, squad, auction-value, leadership and consistency scores are recomputed from persisted match performances and auction records.
+                    Performance = team fantasy points normalized against the highest team score. While fixtures are incomplete, per-match averages account for different match counts; once the tournament is complete, the rating uses tournament totals. Weighted team-building categories remain available in the detail view.
                 </p>
                 {fantasyRows.length === 0 ? (
                     <div className="py-8 text-center">
@@ -177,12 +181,14 @@ function PointsPage() {
                             })}
                         </div>
                         <div className="overflow-x-auto">
-                            <table className="w-full min-w-[850px] text-[12px]">
+                            <table className="w-full min-w-[1280px] text-[12px]">
                                 <thead>
                                     <tr className="border-b border-border/60 text-left text-[9.5px] uppercase tracking-wider text-muted-foreground">
                                         <th className="px-3 py-2">Rank</th><th className="px-2 py-2">Bidder / team</th>
                                         <th className="px-2 py-2 text-right">Rating</th><th className="px-2 py-2 text-right">Fantasy pts</th>
-                                        <th className="px-2 py-2 text-right">Played</th><th className="px-2 py-2 text-right">Avg / match</th>
+                                        <th className="px-2 py-2 text-right">Players scoring</th><th className="px-2 py-2 text-right">Played</th>
+                                        <th className="px-2 py-2 text-right">Avg / match</th><th className="px-2 py-2">Best player</th>
+                                        <th className="px-2 py-2">Lowest player</th><th className="px-2 py-2">Recent trend</th>
                                         <th className="px-2 py-2 text-right">League pos.</th><th className="px-3 py-2 text-right">Movement</th>
                                     </tr>
                                 </thead>
@@ -203,8 +209,12 @@ function PointsPage() {
                                                 </div>
                                             </td>
                                             <td className="px-2 py-2 text-right num">{row.totalFantasyPoints.toFixed(1)}</td>
+                                            <td className="px-2 py-2 text-right num">{row.contributingPlayers}</td>
                                             <td className="px-2 py-2 text-right num">{row.matchesPlayed}</td>
                                             <td className="px-2 py-2 text-right num">{row.averageFantasyPoints.toFixed(1)}</td>
+                                            <td className="px-2 py-2 truncate">{row.topPerformer?.name || "—"}</td>
+                                            <td className="px-2 py-2 truncate">{row.lowestPerformer?.name || "—"}</td>
+                                            <td className="px-2 py-2 num text-muted-foreground">{row.performanceTrend.slice(-3).map((match) => match.fantasyPoints.toFixed(0)).join(" · ") || "—"}</td>
                                             <td className="px-2 py-2 text-right num">{row.tournamentPosition ?? "—"}</td>
                                             <td className="px-3 py-2 text-right num text-muted-foreground">
                                                 {row.rankMovement == null ? "—" : row.rankMovement > 0 ? `+${row.rankMovement}` : row.rankMovement}
@@ -280,7 +290,7 @@ function PointsPage() {
                                 <DialogDescription>Bidder performance breakdown · {selectedBidder.performanceScore.toFixed(2)} / 100</DialogDescription>
                             </DialogHeader>
                             <div className="space-y-4">
-                                <SectionCard title="Rating breakdown">
+                                <SectionCard title={`Weighted team-building diagnostic · ${selectedBidder.weightedPerformanceScore.toFixed(2)} / 100`}>
                                     <div className="space-y-2">
                                         {scoreCategories.map(([key, label]) => {
                                             const entry = selectedBidder.scoreBreakdown[key];
@@ -295,7 +305,7 @@ function PointsPage() {
                                 </SectionCard>
                                 <SectionCard title="Match performance">
                                     <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
-                                        {[["Played", selectedBidder.played], ["Wins", selectedBidder.wins], ["Losses", selectedBidder.losses], ["Draws / ties", selectedBidder.draws + selectedBidder.ties], ["Avg fantasy", selectedBidder.averageFantasyPoints.toFixed(1)], ["Highest match", selectedBidder.highestMatchPoints.toFixed(1)], ["Lowest match", selectedBidder.lowestMatchPoints.toFixed(1)], ["League position", selectedBidder.tournamentPosition ?? "—"]].map(([label, value]) => (
+                                        {[["Played", selectedBidder.played], ["Wins", selectedBidder.wins], ["Losses", selectedBidder.losses], ["Draws / ties", selectedBidder.draws + selectedBidder.ties], ["Avg fantasy", selectedBidder.averageFantasyPoints.toFixed(1)], ["Highest match", selectedBidder.highestMatchPoints.toFixed(1)], ["Lowest match", selectedBidder.lowestMatchPoints.toFixed(1)], ["Top-rated players", selectedBidder.topPerformingPlayers], ["League position", selectedBidder.tournamentPosition ?? "—"]].map(([label, value]) => (
                                             <div key={label} className="rounded-md border border-border/60 px-2 py-1.5"><p className="text-muted-foreground">{label}</p><p className="num font-semibold">{value}</p></div>
                                         ))}
                                     </div>
@@ -312,6 +322,10 @@ function PointsPage() {
                                     <p className="mt-1 text-[11.5px]">Vice-captain: {selectedBidder.viceCaptainContribution?.name || "Not selected"} · {selectedBidder.viceCaptainContribution?.rawPoints ?? "—"} raw / {selectedBidder.viceCaptainContribution?.multiplierAdjustedPoints ?? "—"} adjusted points</p>
                                 </SectionCard>
                                 <SectionCard title="Player contributions" bodyClassName="p-0">
+                                    <div className="px-3 py-2 text-[10.5px] text-muted-foreground">
+                                        {selectedBidder.contributingPlayers} players scored points · average {selectedBidder.averagePlayerPoints.toFixed(1)} points per appearing player
+                                        {selectedBidder.lowestPerformer ? ` · lowest: ${selectedBidder.lowestPerformer.name}` : ""}
+                                    </div>
                                     <div className="overflow-x-auto">
                                         <table className="w-full min-w-[480px] text-[11px]">
                                             <thead><tr className="border-b border-border/60 text-left text-[9px] uppercase text-muted-foreground"><th className="px-3 py-2">Player</th><th className="px-2 py-2">Role</th><th className="px-2 py-2 text-right">Matches</th><th className="px-2 py-2 text-right">Fantasy pts</th><th className="px-3 py-2 text-right">Rating</th></tr></thead>

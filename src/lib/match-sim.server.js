@@ -16,7 +16,7 @@ function rng(seed) {
     };
 }
 
-const OVERS = { T10: 10, T20: 20, ODI: 50 };
+const OVERS = { T10: 10, T20: 20, ODI: 50, Test: 90 };
 
 function pick(rand, weights) {
     const total = weights.reduce((a, b) => a + b, 0);
@@ -52,13 +52,15 @@ function bowlingAttack(squad, pool) {
 
 /**
  * @param {object} input teamA/teamB {participant_id, team_name}, squadA/squadB arrays,
- *   pool map keyed by player_key, format, seed, fantasy rules.
+ *   pool map keyed by player_key, match format, and deterministic simulation seed.
  */
-export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T20", seed, fantasy = {} }) {
+export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T20", seed }) {
     const oversLimit = OVERS[format] || 20;
     const rand = rng(seed || 1234567);
     const deliveries = [];
     const perfs = new Map();
+    const playingXIA = battingOrder(squadA, pool).slice(0, 11);
+    const playingXIB = battingOrder(squadB, pool).slice(0, 11);
 
     const side = (team, squad) => ({
         id: team.participant_id,
@@ -78,28 +80,42 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
         fielders: squad.map((s) => ({ key: s.player_key, name: s.player_name, is_keeper: !!s.is_keeper })),
     });
 
-    const A = side(teamA, squadA);
-    const B = side(teamB, squadB);
+    const A = side(teamA, playingXIA);
+    const B = side(teamB, playingXIB);
 
     const perfFor = (playerKey, name, teamName, participantId) => {
         const id = `${participantId}:${playerKey}`;
         if (!perfs.has(id)) {
             perfs.set(id, {
                 player_key: playerKey, player_name: name, team_name: teamName, participant_id: participantId,
-                runs: 0, balls: 0, fours: 0, sixes: 0, is_out: false, wickets: 0, balls_bowled: 0,
-                runs_conceded: 0, maidens: 0, catches: 0, stumpings: 0, run_outs: 0, bowled_lbw: 0,
+                runs: 0, balls: 0, fours: 0, sixes: 0, is_out: false, dismissal_type: "",
+                is_playing_xi: false, wickets: 0, dot_balls: 0, balls_bowled: 0,
+                runs_conceded: 0, maidens: 0, catches: 0, stumpings: 0,
+                run_outs: 0, direct_run_outs: 0, shared_run_outs: 0, bowled_lbw: 0,
             });
         }
         return perfs.get(id);
     };
-    [...A.batters, ...B.batters].forEach((b) => {
-        const team = A.batters.includes(b) ? A : B;
-        perfFor(b.key, b.name, team.name, team.id);
-    });
+    for (const [team, squad, playingXI] of [
+        [A, squadA, playingXIA],
+        [B, squadB, playingXIB],
+    ]) {
+        const selected = new Set(playingXI.map((player) => player.player_key));
+        squad.forEach((player) => {
+            perfFor(player.player_key, player.player_name, team.name, team.id).is_playing_xi =
+                selected.has(player.player_key);
+        });
+    }
 
     const stats = (p) => pool[p.key] || {};
 
     function playInnings(batting, bowling, inningsNo, target) {
+        const inningsBatters = batting.batters.map((player) => ({
+            ...player, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: "",
+        }));
+        const inningsAttack = bowling.attack.map((player) => ({
+            ...player, balls: 0, runs: 0, wickets: 0, maidens: 0, bowledLbw: 0,
+        }));
         let runs = 0;
         let wickets = 0;
         let legalBalls = 0;
@@ -108,6 +124,7 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
         let nextBatter = 2;
         let lastBowler = null;
         let overRuns = 0;
+        let overBowlerRuns = 0;
         let overWickets = 0;
         let overBowler = null;
         const oversArr = [];
@@ -121,17 +138,18 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
 
             // choose bowler for this over
             if (legalBalls % 6 === 0) {
-                const eligible = bowling.attack.filter((b) => b.key !== lastBowler);
+                const eligible = inningsAttack.filter((b) => b.key !== lastBowler);
                 const bowler = eligible.length
                     ? eligible[pick(rand, eligible.map((b) => 1 + (stats(b).wickets || 0) / 12))]
-                    : bowling.attack[0];
+                    : inningsAttack[0];
                 overBowler = bowler;
                 lastBowler = bowler.key;
                 overRuns = 0;
+                overBowlerRuns = 0;
                 overWickets = 0;
             }
 
-            const batter = batting.batters[striker];
+            const batter = inningsBatters[striker];
             const bStats = stats(batter);
             const wStats = stats(overBowler);
             const batterSkill = clamp((bStats.batting_average || 24) / 30, 0.45, 1.7);
@@ -156,7 +174,7 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
             // extras first
             const extraRoll = rand();
             if (extraRoll < 0.022) {
-                runs += 1; overRuns += 1; overBowler.runs += 1;
+                runs += 1; overRuns += 1; overBowlerRuns += 1; overBowler.runs += 1;
                 const pf = perfFor(overBowler.key, overBowler.name, bowling.name, bowling.id);
                 pf.runs_conceded += 1;
                 deliveries.push({
@@ -166,9 +184,12 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
                 continue;
             }
             if (extraRoll < 0.030) {
-                runs += 1; overRuns += 1; overBowler.runs += 1;
+                runs += 1; overRuns += 1; overBowlerRuns += 1; overBowler.runs += 1;
                 const pf = perfFor(overBowler.key, overBowler.name, bowling.name, bowling.id);
                 pf.runs_conceded += 1;
+                const batterPf = perfFor(batter.key, batter.name, batting.name, batting.id);
+                batter.balls += 1;
+                batterPf.balls += 1;
                 deliveries.push({
                     ...commentaryBase, runs: 0, extras: 1, extra_type: "no-ball", is_legal: false, is_wicket: false,
                     commentary: `No ball, overstepped.`, score_runs: runs, score_wickets: wickets, score_balls: legalBalls
@@ -192,27 +213,56 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
                 overWickets += 1;
                 batter.out = true;
                 batPf.is_out = true;
-                overBowler.wickets += 1;
-                bowlPf.wickets += 1;
                 const roll = rand();
                 let wicketType = "caught";
                 let fielder = null;
+                let secondFielder = null;
                 if (roll < 0.5) { wicketType = "caught"; fielder = bowling.fielders[Math.floor(rand() * bowling.fielders.length)]; }
                 else if (roll < 0.68) wicketType = "bowled";
                 else if (roll < 0.8) wicketType = "lbw";
-                else if (roll < 0.88) { wicketType = "run out"; fielder = bowling.fielders[Math.floor(rand() * bowling.fielders.length)]; }
+                else if (roll < 0.88) {
+                    wicketType = "run out";
+                    fielder = bowling.fielders[Math.floor(rand() * bowling.fielders.length)];
+                    if (rand() < 0.5 && bowling.fielders.length > 1) {
+                        secondFielder = bowling.fielders.find((player) => player.key !== fielder.key);
+                    }
+                }
                 else if (roll < 0.95) { wicketType = "stumped"; fielder = bowling.fielders.find((f) => f.is_keeper) || bowling.fielders[0]; }
                 else { wicketType = "caught and bowled"; fielder = { key: overBowler.key, name: overBowler.name }; }
 
+                batPf.dismissal_type = wicketType;
+                if (wicketType !== "run out") { overBowler.wickets += 1; bowlPf.wickets += 1; }
                 if (wicketType === "bowled" || wicketType === "lbw") { overBowler.bowledLbw += 1; bowlPf.bowled_lbw += 1; }
-                if (fielder && wicketType === "caught") { const fp = perfFor(fielder.key, fielder.name, bowling.name, bowling.id); fp.catches += 1; }
+                if (fielder && (wicketType === "caught" || wicketType === "caught and bowled")) {
+                    perfFor(fielder.key, fielder.name, bowling.name, bowling.id).catches += 1;
+                }
                 if (fielder && wicketType === "stumped") { const fp = perfFor(fielder.key, fielder.name, bowling.name, bowling.id); fp.stumpings += 1; }
-                if (fielder && wicketType === "run out") { const fp = perfFor(fielder.key, fielder.name, bowling.name, bowling.id); fp.run_outs += 1; }
+                if (fielder && wicketType === "run out") {
+                    const fp = perfFor(fielder.key, fielder.name, bowling.name, bowling.id);
+                    if (secondFielder) {
+                        fp.shared_run_outs += 1;
+                        const secondFp = perfFor(secondFielder.key, secondFielder.name, bowling.name, bowling.id);
+                        secondFp.shared_run_outs += 1;
+                        secondFp.run_outs += 1;
+                    } else {
+                        fp.direct_run_outs += 1;
+                    }
+                    fp.run_outs += 1;
+                }
 
                 batter.dismissal = wicketType === "caught" && fielder ? `c ${fielder.name.split(" ").pop()} b ${overBowler.name.split(" ").pop()}` : wicketType === "run out" ? "run out" : wicketType;
+                if (wicketType === "run out" && fielder) {
+                    batter.dismissal = secondFielder
+                        ? `run out (${fielder.name.split(" ").pop()}, ${secondFielder.name.split(" ").pop()})`
+                        : `run out (${fielder.name.split(" ").pop()})`;
+                }
+                bowlPf.dot_balls += 1;
                 deliveries.push({
                     ...commentaryBase, runs: 0, extras: 0, extra_type: "", is_legal: true, is_wicket: true, wicket_type: wicketType,
                     dismissed_key: batter.key, dismissed_name: batter.name,
+                    fielder_key: fielder?.key || "", fielder_name: fielder?.name || "",
+                    second_fielder_key: secondFielder?.key || "", second_fielder_name: secondFielder?.name || "",
+                    run_out_type: secondFielder ? "shared" : wicketType === "run out" ? "direct" : "",
                     commentary: `OUT! ${batter.name} ${wicketType}.`, score_runs: runs, score_wickets: wickets, score_balls: legalBalls
                 });
 
@@ -238,7 +288,10 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
             if (runsOffBat === 4) { batter.fours += 1; batPf.fours += 1; }
             if (runsOffBat === 6) { batter.sixes += 1; batPf.sixes += 1; }
             batPf.runs += runsOffBat;
-            overBowler.runs += runsOffBat + (extraType === "bye" || extraType === "leg bye" ? 0 : extra);
+            if (totalRuns === 0) bowlPf.dot_balls += 1;
+            const bowlerRuns = runsOffBat + (extraType === "bye" || extraType === "leg bye" ? 0 : extra);
+            overBowlerRuns += bowlerRuns;
+            overBowler.runs += bowlerRuns;
             bowlPf.runs_conceded += runsOffBat + (extraType === "bye" || extraType === "leg bye" ? 0 : extra);
 
             const commentary = isWicket ? "" : runsOffBat === 6
@@ -257,7 +310,7 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
             if (runsOffBat % 2 === 1) [striker, nonStriker] = [nonStriker, striker];
 
             if (legalBalls % 6 === 0) {
-                if (overRuns === 0) { overBowler.maidens += 1; bowlPf.maidens += 1; }
+                if (overBowlerRuns === 0) { overBowler.maidens += 1; bowlPf.maidens += 1; }
                 oversArr.push({ over: currentOver(), runs: overRuns, wickets: overWickets });
                 [striker, nonStriker] = [nonStriker, striker];
             }
@@ -268,18 +321,55 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
         return {
             participant_id: batting.id, team_name: batting.name, runs, wickets, balls: legalBalls,
             overs: `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`,
-            batting: batting.batters, bowling: bowling.attack, oversArr, allOut: allOut(),
+            batting: inningsBatters, bowling: inningsAttack, oversArr, allOut: allOut(),
         };
     }
 
     const first = playInnings(A, B, 1, null);
-    const target = first.runs + 1;
-    const second = playInnings(B, A, 2, target);
-
+    const secondTarget = first.runs + 1;
+    const second = playInnings(B, A, 2, format === "Test" ? null : secondTarget);
+    const innings = [first, second];
     let winnerId = null;
     let resultText = "";
     let isTie = false;
-    if (second.runs >= target) {
+    let isDraw = false;
+    let target = secondTarget;
+
+    if (format === "Test") {
+        const followOn = second.runs - first.runs >= 200 && rand() < 0.5;
+        const thirdBatting = followOn ? B : A;
+        const thirdBowling = followOn ? A : B;
+        const third = playInnings(thirdBatting, thirdBowling, 3, null);
+        innings.push(third);
+
+        const fourthBatting = followOn ? A : B;
+        const fourthBowling = followOn ? B : A;
+        const battingFirstTotal = first.runs + (followOn ? 0 : third.runs);
+        const battingSecondTotal = second.runs + (followOn ? third.runs : 0);
+        target = fourthBatting.id === A.id
+            ? battingSecondTotal - battingFirstTotal + 1
+            : battingFirstTotal - battingSecondTotal + 1;
+        target = Math.max(1, target);
+        const fourth = playInnings(fourthBatting, fourthBowling, 4, target);
+        innings.push(fourth);
+
+        if (fourth.runs >= target) {
+            winnerId = fourthBatting.id;
+            resultText = `${fourthBatting.name} won by ${10 - fourth.wickets} wicket${10 - fourth.wickets === 1 ? "" : "s"}`;
+        } else if (fourth.allOut) {
+            const margin = target - fourth.runs - 1;
+            if (margin === 0) {
+                isTie = true;
+                resultText = "Test match tied";
+            } else {
+                winnerId = fourthBowling.id;
+                resultText = `${fourthBowling.name} won by ${margin} run${margin === 1 ? "" : "s"}`;
+            }
+        } else {
+            isDraw = true;
+            resultText = "Test match drawn";
+        }
+    } else if (second.runs >= secondTarget) {
         winnerId = B.id;
         resultText = `${B.name} won by ${10 - second.wickets} wicket${10 - second.wickets === 1 ? "" : "s"}`;
     } else if (second.runs === first.runs) {
@@ -290,42 +380,32 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
         resultText = `${A.name} won by ${first.runs - second.runs} run${first.runs - second.runs === 1 ? "" : "s"}`;
     }
 
-    const rules = {
-        run: 1, four: 1, six: 2, fifty: 8, hundred: 16, duck: -2,
-        wicket: 25, bowledLbw: 8, threeWicket: 4, fourWicket: 8, fiveWicket: 16, maiden: 12,
-        catch: 8, stumping: 12, runOut: 12, playerOfMatch: 10,
-        ...fantasy,
-    };
-
-    const performances = Array.from(perfs.values()).map((p) => {
-        let points = p.runs * rules.run + p.fours * rules.four + p.sixes * rules.six;
-        if (p.runs >= 100) points += rules.hundred; else if (p.runs >= 50) points += rules.fifty;
-        if (p.is_out && p.runs === 0 && p.balls > 0) points += rules.duck;
-        points += p.wickets * rules.wicket + p.bowled_lbw * rules.bowledLbw;
-        if (p.wickets >= 5) points += rules.fiveWicket; else if (p.wickets >= 4) points += rules.fourWicket; else if (p.wickets >= 3) points += rules.threeWicket;
-        points += p.maidens * rules.maiden;
-        points += p.catches * rules.catch + p.stumpings * rules.stumping + p.run_outs * rules.runOut;
-        return { ...p, fantasy_points: Math.round(points * 10) / 10, is_player_of_match: false };
-    });
-
-    const best = performances.reduce((acc, p) => (!acc || p.fantasy_points > acc.fantasy_points ? p : acc), null);
-    if (best) {
-        best.is_player_of_match = true;
-        best.fantasy_points = Math.round((best.fantasy_points + rules.playerOfMatch) * 10) / 10;
-    }
+    const performances = Array.from(perfs.values());
 
     return {
         deliveries: deliveries.map((d) => ({ ...d, match_id: null })),
-        performances: performances.map(({ bowled_lbw, ...rest }) => rest),
+        performances,
+        innings: innings.map((inn) => ({
+            participant_id: inn.participant_id,
+            team_name: inn.team_name,
+            runs: inn.runs,
+            wickets: inn.wickets,
+            balls: inn.balls,
+            overs: inn.overs,
+            allOut: inn.allOut,
+        })),
         innings1: { ...first, batting: undefined, bowling: undefined },
         innings2: { ...second, batting: undefined, bowling: undefined },
+        innings3: innings[2] ? { ...innings[2], batting: undefined, bowling: undefined } : null,
+        innings4: innings[3] ? { ...innings[3], batting: undefined, bowling: undefined } : null,
+        inningsCount: innings.length,
         oversLimit,
         winnerId,
         winnerName: winnerId === A.id ? A.name : winnerId === B.id ? B.name : "",
         resultText,
         isTie,
-        playerOfMatchKey: best?.player_key || "",
-        playerOfMatchName: best?.player_name || "",
+        isDraw,
+        target,
     };
 }
 

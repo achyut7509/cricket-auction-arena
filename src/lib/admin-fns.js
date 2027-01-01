@@ -110,3 +110,65 @@ export const getConfig = createServerFn({ method: "POST" })
             },
         };
     });
+
+export const getScoringConfigurations = createServerFn({ method: "POST" })
+    .middleware([requireUser])
+    .handler(async ({ context }) => {
+        await requireAdmin(context);
+        const db = context.getDB().asServiceRole;
+        const { listScoringConfigurations } = await import("@/lib/scoring-config.server");
+        return { ok: true, configurations: await listScoringConfigurations(db) };
+    });
+
+export const saveScoringConfiguration = createServerFn({ method: "POST" })
+    .middleware([requireUser])
+    .validator(z.object({
+        format: z.enum(["T20", "ODI", "Test", "T10"]),
+        configurationJson: z.string().min(2).max(50000),
+    }))
+    .handler(async ({ data, context }) => {
+        await requireAdmin(context);
+        let configuration;
+        try {
+            configuration = JSON.parse(data.configurationJson);
+        } catch {
+            return { ok: false, error: "Scoring configuration must be valid JSON." };
+        }
+        const db = context.getDB().asServiceRole;
+        const { saveScoringConfiguration: save } = await import("@/lib/scoring-config.server");
+        return save(db, data.format, configuration, context.user.id);
+    });
+
+export const recalculateMatchFantasyScores = createServerFn({ method: "POST" })
+    .middleware([requireUser])
+    .validator(z.object({ matchId: z.string().min(1) }))
+    .handler(async ({ data, context }) => {
+        await requireAdmin(context);
+        const db = context.getDB().asServiceRole;
+        const match = await db.entities.Match.get(data.matchId);
+        if (!match) return { ok: false, error: "Match not found." };
+        const config = match.scoring_configuration_snapshot;
+        if (!config || config.id !== match.scoring_config_id) {
+            return { ok: false, error: "This match has no immutable scoring configuration snapshot and cannot be safely recalculated." };
+        }
+        const performancePage = await db.entities.MatchPlayerPerformance.filter(
+            { match_id: match.id }, { limit: 100 },
+        );
+        const performances = performancePage.items || performancePage;
+        const { calculatePlayerFantasyPoints } = await import("@/lib/fantasy-scoring");
+        for (const performance of performances) {
+            const score = calculatePlayerFantasyPoints(performance, match.format, config);
+            const multiplier = Number(performance.captain_multiplier) || 1;
+            await db.entities.MatchPlayerPerformance.update(performance.id, {
+                raw_fantasy_points: score.totalFantasyPoints,
+                fantasy_points: Math.round(score.totalFantasyPoints * multiplier * 10) / 10,
+                scoring_breakdown: score.breakdown,
+                scoring_categories: score.categories,
+                strike_rate: score.strikeRate,
+                economy_rate: score.economyRate,
+                scoring_config_id: config.id,
+                scoring_version: config.version,
+            });
+        }
+        return { ok: true, updated: performances.length };
+    });
