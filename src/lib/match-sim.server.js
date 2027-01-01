@@ -2,6 +2,8 @@
 // Deterministic per match seed so every client renders the same authoritative result.
 // Server-only module.
 
+export const MATCH_SIMULATION_VERSION = "match-sim-v1";
+
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 function rng(seed) {

@@ -33,6 +33,10 @@ function CreateAuctionPage() {
         allowedBidMultipliers: [1, 2, 3, 5, 10], allInEnabled: true, countdownExtensionSeconds: 15,
         customBiddingEnabled: true, flexibleCustomBidding: true, minimumCustomBidIncrement: 1,
         bidderHoldEnabled: true, maxHoldsPerPlayer: 2, holdDurationSeconds: 30,
+        bidderScoringWeights: {
+            playerPerformance: 40, teamMatch: 20, squadComposition: 15,
+            auctionEfficiency: 10, leadership: 10, consistency: 5,
+        },
     });
     const [players, setPlayers] = useState([]);
     const [available, setAvailable] = useState(null);
@@ -92,6 +96,13 @@ function CreateAuctionPage() {
             setError("Give the auction and your team a name.");
             return;
         }
+        const weightTotal = Object.values(form.bidderScoringWeights).reduce((sum, weight) => sum + Number(weight), 0);
+        if (weightTotal !== 100 || Object.values(form.bidderScoringWeights).some((weight) =>
+            !Number.isInteger(Number(weight)) || Number(weight) < 0 || Number(weight) > 100,
+        )) {
+            setError("Bidder leaderboard scoring weights must be whole numbers that add up to exactly 100.");
+            return;
+        }
         setSubmitting(true);
         try {
             const res = await create({
@@ -122,6 +133,9 @@ function CreateAuctionPage() {
                     bidderHoldEnabled: form.bidderHoldEnabled,
                     maxHoldsPerPlayer: Number(form.maxHoldsPerPlayer),
                     holdDurationSeconds: Number(form.holdDurationSeconds),
+                    bidderScoringWeights: Object.fromEntries(
+                        Object.entries(form.bidderScoringWeights).map(([key, weight]) => [key, Number(weight)]),
+                    ),
                 },
             });
             if (!res.ok) { setError(res.error || "Could not create the room."); return; }
@@ -217,6 +231,38 @@ function CreateAuctionPage() {
                                 })}
                             </div>
                         ) : <p className="mt-3 text-[11.5px] text-muted-foreground">{players.length} available players in the central database.</p>}
+                    </SectionCard>
+
+                    <SectionCard title="Bidder performance rating" subtitle="Choose how the separate 0–100 bidder rating is weighted. Values must total 100.">
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            {[
+                                ["playerPerformance", "Player performance"],
+                                ["teamMatch", "Team match results"],
+                                ["squadComposition", "Squad balance"],
+                                ["auctionEfficiency", "Buying efficiency"],
+                                ["leadership", "Captain / vice-captain"],
+                                ["consistency", "Match consistency"],
+                            ].map(([key, label]) => (
+                                <Field key={key} label={`${label} — points`}>
+                                    <Input
+                                        type="number"
+                                        min={0}
+                                        max={100}
+                                        step={1}
+                                        value={form.bidderScoringWeights[key]}
+                                        onChange={(event) => set({
+                                            bidderScoringWeights: {
+                                                ...form.bidderScoringWeights,
+                                                [key]: event.target.value,
+                                            },
+                                        })}
+                                    />
+                                </Field>
+                            ))}
+                        </div>
+                        <p className={`mt-3 text-[11px] ${Object.values(form.bidderScoringWeights).reduce((sum, weight) => sum + Number(weight), 0) === 100 ? "text-primary" : "text-destructive"}`}>
+                            Current weighting: {Object.values(form.bidderScoringWeights).reduce((sum, weight) => sum + Number(weight), 0)} / 100
+                        </p>
                     </SectionCard>
 
                     <SectionCard title="Purse and squad">

@@ -12,8 +12,15 @@ const permanentlyDeleteCompletedAuction = async (...args) => (await dbServer()).
 const countRegisteredUsers = async (...args) => (await dbServer()).countRegisteredUsers(...args);
 const isGlobalSuperAdminAccount = async (...args) => (await dbServer()).isGlobalSuperAdminAccount(...args);
 import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteAuction, canForceEndAuction, canEndAuction, summarizeSquadCompletion } from "@/lib/auction-calculations";
+import {
+    BIDDER_RATING_CALCULATION_VERSION,
+    DEFAULT_BIDDER_SCORING_WEIGHTS,
+    buildBidderLeaderboard,
+    isValidBidderScoringWeights,
+} from "@/lib/fantasy-leaderboard";
 
 const codeArg = z.object({ roomCode: z.string().min(4).max(12) });
+const numericFantasyPoints = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
 const DEFAULTS = {
     bidTimerSeconds: 60,
     resetTimerSeconds: 10,
@@ -41,6 +48,81 @@ async function loadRoom(db, roomCodeValue) {
     const room = rooms.items?.[0] || rooms[0];
     if (!room) return null;
     return room;
+}
+
+async function calculateRoomLeaderboard(db, room) {
+    const [participantsPage, matchesPage, performancesPage, pointsPage, squadsPage, poolPage, snapshotsPage] = await Promise.all([
+        db.entities.AuctionParticipant.filter({ room_id: room.id }, { sort: "joined_at", limit: 20 }),
+        db.entities.Match.filter({ room_id: room.id }, { sort: "match_number", limit: 1000 }),
+        db.entities.MatchPlayerPerformance.filter({ room_id: room.id }, { limit: 10000 }),
+        db.entities.PointsTable.filter({ room_id: room.id }, { limit: 20 }),
+        db.entities.TeamSquad.filter({ room_id: room.id }, { limit: 2000 }),
+        db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 5000 }),
+        db.entities.TournamentLeaderboardSnapshot.filter({ room_id: room.id }, { sort: "-completed_matches", limit: 100 }),
+    ]);
+    const participants = participantsPage.items || participantsPage;
+    const matches = matchesPage.items || matchesPage;
+    const pointsTable = pointsPage.items || pointsPage;
+    const completedMatches = matches.filter((match) => String(match.status || "").toLowerCase() === "completed");
+    const uniqueCompletedFixtures = new Set(completedMatches.map((match) =>
+        [match.team_a_id, match.team_b_id].sort().join(":"),
+    ));
+    const snapshots = snapshotsPage.items || snapshotsPage;
+    const previousSnapshot = snapshots.find((snapshot) =>
+        Number(snapshot.completed_matches) < uniqueCompletedFixtures.size,
+    );
+    const previousRanks = Object.fromEntries(
+        (previousSnapshot?.team_rankings || []).map((row) => [row.participantId, row.rank]),
+    );
+    const result = buildBidderLeaderboard({
+        participants,
+        matches,
+        performances: performancesPage.items || performancesPage,
+        pointsTable,
+        squads: squadsPage.items || squadsPage,
+        playerPool: poolPage.items || poolPage,
+        room: {
+            ...room,
+            tournament_expected_matches: Number(room.tournament_expected_matches)
+                || Math.floor(participants.filter((team) => !team.is_spectator && team.participant_role !== "spectator").length
+                    * (participants.filter((team) => !team.is_spectator && team.participant_role !== "spectator").length - 1) / 2),
+        },
+        previousRanks,
+    });
+    return { ...result, pointsTable, matches };
+}
+
+async function persistLeaderboardSnapshot(db, roomId) {
+    const room = await db.entities.AuctionRoom.get(roomId);
+    if (!room) throw new Error("Cannot calculate leaderboard: auction room not found.");
+    const result = await calculateRoomLeaderboard(db, room);
+    if (!result.completedMatches) return result;
+
+    const existingPage = await db.entities.TournamentLeaderboardSnapshot.filter({
+        room_id: room.id,
+        completed_matches: result.completedMatches,
+    }, { limit: 1 });
+    const existing = existingPage.items || existingPage;
+    if (!existing.length) {
+        try {
+            await db.entities.TournamentLeaderboardSnapshot.create({
+                room_id: room.id,
+                completed_matches: result.completedMatches,
+                expected_matches: result.expectedMatches,
+                calculation_version: result.calculationVersion,
+                calculated_at: Date.now(),
+                scoring_weights: result.weights,
+                team_rankings: result.leaderboard,
+                player_rankings: result.playerLeaderboard,
+                tournament_status: result.isFinal ? "COMPLETED" : "IN_PROGRESS",
+            });
+        } catch (error) {
+            if (!String(error?.message || "").includes("entity_tournament_leaderboard_snapshot_unique_idx")) {
+                throw error;
+            }
+        }
+    }
+    return result;
 }
 
 async function myParticipant(db, room, userId) {
@@ -288,10 +370,22 @@ export const createRoom = createServerFn({ method: "POST" })
         bidderHoldEnabled: z.boolean().default(true),
         maxHoldsPerPlayer: z.number().int().min(0).max(10).default(2),
         holdDurationSeconds: z.number().int().min(5).max(180).default(30),
+        bidderScoringWeights: z.object({
+            playerPerformance: z.number().int().min(0).max(100),
+            teamMatch: z.number().int().min(0).max(100),
+            squadComposition: z.number().int().min(0).max(100),
+            auctionEfficiency: z.number().int().min(0).max(100),
+            leadership: z.number().int().min(0).max(100),
+            consistency: z.number().int().min(0).max(100),
+        }).optional(),
     }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const user = context.user;
+        const bidderScoringWeights = data.bidderScoringWeights || { ...DEFAULT_BIDDER_SCORING_WEIGHTS };
+        if (!isValidBidderScoringWeights(bidderScoringWeights)) {
+            return { ok: false, error: "Bidder leaderboard scoring weights must add up to exactly 100." };
+        }
         const { computePool } = await import("@/lib/auction-engine.server");
         const minSquadSize = Number(data.minSquadSize ?? data.squadSize);
         const maxSquadSize = Number(data.maxSquadSize ?? data.squadSize);
@@ -404,6 +498,9 @@ export const createRoom = createServerFn({ method: "POST" })
             unsold_count: 0,
             matches_played: 0,
             match_format: "T20",
+            bidder_scoring_weights: bidderScoringWeights,
+            tournament_expected_matches: 0,
+            tournament_status: "NOT_STARTED",
             recent_bids: [],
         });
 
@@ -1792,23 +1889,39 @@ export const setLineup = createServerFn({ method: "POST" })
         roomCode: z.string(),
         orderedKeys: z.array(z.string()).min(1).max(15),
         captainKey: z.string().optional().default(""),
+        viceCaptainKey: z.string().optional().default(""),
         keeperKey: z.string().optional().default(""),
     }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
         const room = await loadRoom(db, data.roomCode);
         if (!room) return { ok: false, error: "Room not found." };
+        if (room.status !== "AUCTION_COMPLETED") {
+            return { ok: false, error: "Lineups can only be finalized before tournament simulation starts." };
+        }
         const me = await myParticipant(db, room, context.user.id);
         if (!me) return { ok: false, error: "You are not in this room." };
+        if (data.captainKey && data.captainKey === data.viceCaptainKey) {
+            return { ok: false, error: "Captain and vice-captain must be different players." };
+        }
         const page = await db.entities.TeamSquad.filter({ room_id: room.id, participant_id: me.id }, { limit: 20 });
         const squad = page.items || page;
         const byKey = new Map(squad.map((s) => [s.player_key, s]));
+        if (data.orderedKeys.length !== squad.length
+            || new Set(data.orderedKeys).size !== squad.length
+            || data.orderedKeys.some((key) => !byKey.has(key))) {
+            return { ok: false, error: "Lineup must include each purchased player exactly once." };
+        }
+        if ((data.captainKey && !byKey.has(data.captainKey)) || (data.viceCaptainKey && !byKey.has(data.viceCaptainKey))) {
+            return { ok: false, error: "Captain and vice-captain must belong to your purchased squad." };
+        }
         for (let i = 0; i < data.orderedKeys.length; i += 1) {
             const row = byKey.get(data.orderedKeys[i]);
             if (!row) continue;
             await db.entities.TeamSquad.update(row.id, {
                 batting_order: i + 1,
                 is_captain: row.player_key === data.captainKey,
+                is_vice_captain: row.player_key === data.viceCaptainKey,
                 is_keeper: row.player_key === data.keeperKey,
             });
         }
@@ -1850,51 +1963,98 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
         if (squadA.length < minimumSquad || squadB.length < minimumSquad) {
             return { ok: false, error: `Both teams need at least ${minimumSquad} players.` };
         }
+        for (const [team, squad] of [[teamA, squadA], [teamB, squadB]]) {
+            if (!squad.some((player) => player.is_captain)) {
+                return { ok: false, error: `${team.team_name} must select a captain before simulation.` };
+            }
+            if (!squad.some((player) => player.is_vice_captain)) {
+                return { ok: false, error: `${team.team_name} must select a vice-captain before simulation.` };
+            }
+        }
 
         const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 5000 });
         const pool = {};
         (poolPage.items || poolPage).forEach((p) => { pool[p.player_key] = p; });
-        const { simulateMatch } = await import("@/lib/match-sim.server");
+        const { simulateMatch, MATCH_SIMULATION_VERSION } = await import("@/lib/match-sim.server");
         const { FANTASY_DEFAULTS } = await import("@/lib/auction-engine.server");
 
-        const existing = await db.entities.Match.filter({ room_id: room.id }, { limit: 100 });
-        const matchNumber = ((existing.items || existing).length || 0) + 1;
+        const existingPage = await db.entities.Match.filter({ room_id: room.id }, { limit: 1000 });
+        const existingMatches = existingPage.items || existingPage;
+        const fixtureKey = [teamA.id, teamB.id].sort().join(":");
+        if (existingMatches.some((match) =>
+            match.fixture_key === fixtureKey
+            || [match.team_a_id, match.team_b_id].sort().join(":") === fixtureKey,
+        )) {
+            return { ok: false, error: "These teams have already played their scheduled match." };
+        }
+        const teamIndexA = teams.findIndex((team) => team.id === teamA.id);
+        const teamIndexB = teams.findIndex((team) => team.id === teamB.id);
+        const firstTeamIndex = Math.min(teamIndexA, teamIndexB);
+        const secondTeamIndex = Math.max(teamIndexA, teamIndexB);
+        const matchNumber = firstTeamIndex * (2 * teams.length - firstTeamIndex - 1) / 2
+            + (secondTeamIndex - firstTeamIndex);
         const seed = Math.floor(Math.random() * 1_000_000_000);
 
         const result = simulateMatch({ teamA, teamB, squadA, squadB, pool, format: data.format, seed, fantasy: FANTASY_DEFAULTS });
 
-        const match = await db.entities.Match.create({
-            room_id: room.id,
-            match_number: matchNumber,
-            format: data.format,
-            overs_limit: result.oversLimit,
-            team_a_id: teamA.id, team_a_name: teamA.team_name,
-            team_b_id: teamB.id, team_b_name: teamB.team_name,
-            batting_first_id: result.innings1.participant_id,
-            status: "completed",
-            innings1_runs: result.innings1.runs,
-            innings1_wickets: result.innings1.wickets,
-            innings1_balls: result.innings1.balls,
-            innings2_runs: result.innings2.runs,
-            innings2_wickets: result.innings2.wickets,
-            innings2_balls: result.innings2.balls,
-            target: result.innings1.runs + 1,
-            result_text: result.resultText,
-            winner_id: result.winnerId,
-            winner_name: result.winnerName,
-            is_tie: result.isTie,
-            is_no_result: false,
-            player_of_match_key: result.playerOfMatchKey,
-            player_of_match_name: result.playerOfMatchName,
-            delivery_count: result.deliveries.length,
-            seed,
-        });
+        let match;
+        try {
+            match = await db.entities.Match.create({
+                room_id: room.id,
+                match_number: matchNumber,
+                fixture_key: fixtureKey,
+                simulation_version: MATCH_SIMULATION_VERSION,
+                bidder_rating_calculation_version: BIDDER_RATING_CALCULATION_VERSION,
+                format: data.format,
+                overs_limit: result.oversLimit,
+                team_a_id: teamA.id, team_a_name: teamA.team_name,
+                team_b_id: teamB.id, team_b_name: teamB.team_name,
+                batting_first_id: result.innings1.participant_id,
+                status: "completed",
+                innings1_runs: result.innings1.runs,
+                innings1_wickets: result.innings1.wickets,
+                innings1_balls: result.innings1.balls,
+                innings2_runs: result.innings2.runs,
+                innings2_wickets: result.innings2.wickets,
+                innings2_balls: result.innings2.balls,
+                target: result.innings1.runs + 1,
+                result_text: result.resultText,
+                winner_id: result.winnerId,
+                winner_name: result.winnerName,
+                is_tie: result.isTie,
+                is_no_result: false,
+                player_of_match_key: result.playerOfMatchKey,
+                player_of_match_name: result.playerOfMatchName,
+                delivery_count: result.deliveries.length,
+                seed,
+            });
+        } catch (error) {
+            if (String(error?.message || "").includes("entity_match_fixture_unique_idx")) {
+                return { ok: false, error: "This scheduled fixture was already started by another request." };
+            }
+            throw error;
+        }
 
         const deliveryRows = result.deliveries.map((d) => ({ ...d, match_id: match.id, room_id: room.id }));
         for (let i = 0; i < deliveryRows.length; i += 100) {
             await db.entities.MatchDelivery.bulkCreate(deliveryRows.slice(i, i + 100));
         }
-        const perfRows = result.performances.map((p) => ({ ...p, match_id: match.id, room_id: room.id }));
+        const squadByTeamAndPlayer = new Map(
+            [...squadA, ...squadB].map((player) => [`${player.participant_id}:${player.player_key}`, player]),
+        );
+        const perfRows = result.performances.map((p) => {
+            const squadPlayer = squadByTeamAndPlayer.get(`${p.participant_id}:${p.player_key}`);
+            const multiplier = squadPlayer?.is_captain ? 2 : squadPlayer?.is_vice_captain ? 1.5 : 1;
+            const rawFantasyPoints = numericFantasyPoints(p.fantasy_points);
+            return {
+                ...p,
+                match_id: match.id,
+                room_id: room.id,
+                raw_fantasy_points: rawFantasyPoints,
+                captain_multiplier: multiplier,
+                fantasy_points: Math.round(rawFantasyPoints * multiplier * 10) / 10,
+            };
+        });
         for (let i = 0; i < perfRows.length; i += 100) {
             await db.entities.MatchPlayerPerformance.bulkCreate(perfRows.slice(i, i + 100));
         }
@@ -1939,11 +2099,22 @@ export const simulateRoomMatch = createServerFn({ method: "POST" })
             aBattingFirst ? i2.balls : i1.balls, aBattingFirst ? i1.balls : i2.balls,
             aBattingFirst ? i2.allOut : i1.allOut, aBattingFirst ? i1.allOut : i2.allOut, outcomeB);
 
+        const expectedMatches = Math.floor(teams.length * (teams.length - 1) / 2);
+        const completedFixtureCount = new Set([
+            ...existingMatches.map((match) => [match.team_a_id, match.team_b_id].sort().join(":")),
+            fixtureKey,
+        ]).size;
+        const tournamentStatus = expectedMatches > 0 && completedFixtureCount >= expectedMatches
+            ? "COMPLETED"
+            : "IN_PROGRESS";
         await db.entities.AuctionRoom.update(room.id, {
-            status: "MATCH_SIMULATION",
+            status: tournamentStatus === "COMPLETED" ? "COMPLETED" : "MATCH_SIMULATION",
             matches_played: (room.matches_played || 0) + 1,
             match_format: data.format,
+            tournament_expected_matches: expectedMatches,
+            tournament_status: tournamentStatus,
         });
+        await persistLeaderboardSnapshot(db, room.id);
         await logEvent(db, room.id, "match_completed", `Match ${matchNumber}: ${result.resultText}`, "Simulation");
         await publishRoomUpdate(room.room_code, { type: "match_completed", refresh: true, room: publicRoomState(await db.entities.AuctionRoom.get(room.id)), serverNow: Date.now() }).catch(() => {});
         return { ok: true, matchId: match.id, matchNumber, resultText: result.resultText };
@@ -1971,6 +2142,22 @@ export const getMatch = createServerFn({ method: "POST" })
             deliveries: deliveriesPage.items || deliveriesPage,
             performances: perfPage.items || perfPage,
         };
+    });
+
+export const getRoomLeaderboard = createServerFn({ method: "POST" })
+    .middleware([requireUser])
+    .validator(codeArg)
+    .handler(async ({ data, context }) => {
+        const db = context.getDB().asServiceRole;
+        const room = await loadRoom(db, data.roomCode);
+        if (!room) return { ok: false, error: "Room not found." };
+        const me = await myParticipant(db, room, context.user.id);
+        if (!me && room.host_user_id !== context.user.id && context.user.role !== "GLOBAL_SUPER_ADMIN") {
+            return { ok: false, error: "You are not in this room." };
+        }
+
+        const result = await persistLeaderboardSnapshot(db, room.id);
+        return { ok: true, ...result };
     });
 
 export const getRoomResults = createServerFn({ method: "POST" })

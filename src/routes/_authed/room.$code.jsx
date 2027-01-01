@@ -535,7 +535,7 @@ function CompletedView({ room, participants, isHost, poolStats, analyticsData, c
                 <div className="mt-5 flex flex-wrap gap-2">
                     <Button asChild className="gap-1.5"><Link to="/room/$code/results" params={{ code }}>Auction results <ArrowRight className="h-4 w-4" /></Link></Button>
                     <Button asChild variant="outline" className="gap-1.5"><Link to="/room/$code/match" params={{ code }}><Activity className="h-4 w-4" /> Match simulation</Link></Button>
-                    <Button asChild variant="outline" className="gap-1.5"><Link to="/room/$code/points" params={{ code }}><Trophy className="h-4 w-4" /> Points table</Link></Button>
+                    <Button asChild variant="outline" className="gap-1.5"><Link to="/room/$code/points" params={{ code }}><Trophy className="h-4 w-4" /> Leaderboards</Link></Button>
                 </div>
             </div>
             {isHost && (analyticsData?.playerPool || []).some((player) => player.status === "unsold" && !player.sold_to && !player.winning_participant_id) ? <UnsoldRoundPanel room={room} participants={participants} analyticsData={analyticsData} poolStats={poolStats} onNominate={onNominate} onStartUnsold={onStartUnsold} onFinalize={onFinalize} busy={busy} /> : null}

@@ -1,7 +1,7 @@
 import { getLotEndAfterBid } from "@/lib/bid-rules";
 import { env } from 'cloudflare:workers';
 
-const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','TeamSquad','User'];
+const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','TeamSquad','TournamentLeaderboardSnapshot','User'];
 const HOST_USERNAME = 'host@123';
 const HOST_EMAIL = 'host@local.invalid';
 const HOST_PASSWORD = env.SUPER_ADMIN_PASSWORD || env.HOST_ADMIN_PASSWORD || ''; 
@@ -100,6 +100,16 @@ async function ensureEntityTable(D, table) {
         await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_auctionbid_idempotency_unique_idx
           ON entity_auctionbid(json_extract(data, '$.room_id'), json_extract(data, '$.idempotency_key'))
           WHERE json_extract(data, '$.idempotency_key') IS NOT NULL AND json_extract(data, '$.idempotency_key') != ''`).run();
+      }
+      if (table === 'entity_match') {
+        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_match_fixture_unique_idx
+          ON entity_match(json_extract(data, '$.room_id'), json_extract(data, '$.fixture_key'))
+          WHERE json_extract(data, '$.fixture_key') IS NOT NULL AND json_extract(data, '$.fixture_key') != ''`).run();
+      }
+      if (table === 'entity_tournamentleaderboardsnapshot') {
+        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_tournament_leaderboard_snapshot_unique_idx
+          ON entity_tournamentleaderboardsnapshot(json_extract(data, '$.room_id'), json_extract(data, '$.completed_matches'))
+          WHERE json_extract(data, '$.room_id') IS NOT NULL AND json_extract(data, '$.completed_matches') IS NOT NULL`).run();
       }
     })().catch((error) => { entitySchemaReady.delete(table); throw error; });
     entitySchemaReady.set(table, pending);
