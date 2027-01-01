@@ -22,6 +22,8 @@ export function BidConsole({
     const increment = getRoomBidIncrement(room);
     const currentBid = Number(room?.current_high_bid || 0);
     const basePrice = Number(room?.current_lot_base || 0);
+    const timerSeconds = Math.max(1, Number(room?.reset_timer_seconds || room?.bid_timer_seconds || 10));
+    const timerProgress = Math.max(0, Math.min(100, (remaining / (timerSeconds * 1000)) * 100));
     const [amount, setAmount] = useState(nextMin || basePrice || 0);
     const [customAmount, setCustomAmount] = useState("");
     const [customError, setCustomError] = useState("");
@@ -135,6 +137,10 @@ export function BidConsole({
                 <p className="text-[11px] uppercase tracking-wider text-muted-foreground">{leading ? "You hold the highest bid" : `Next minimum ${formatInr(nextMin)}`}</p>
                 <p className={cn("flex items-center gap-1 text-sm font-semibold tabular-nums", isLive && remaining <= 15000 ? "text-destructive animate-pulse" : "text-muted-foreground")}><Timer className="h-4 w-4" /> {room.status === "AUCTION_HELD" ? "On hold" : !timerStarted ? "Waiting for host to start bidding" : isLive ? `${Math.max(0, Math.ceil(remaining / 1000))}s` : "Paused"}</p>
             </div>
+            <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary" role="progressbar" aria-label="Bid countdown" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(timerProgress)}>
+                <div className={cn("h-full rounded-full transition-[width] duration-300", remaining <= 15000 ? "bg-destructive" : "bg-primary")} style={{ width: `${timerProgress}%` }} />
+            </div>
+            <p className="mt-1 text-[9px] text-muted-foreground">Every valid bid resets the clock to {timerSeconds}s.</p>
 
             {Number(room.timer_extension_count || 0) > 0 ? (
                 <p className="mt-1 text-[10.5px] font-medium text-primary">15-second late-bid extensions applied: {room.timer_extension_count}</p>

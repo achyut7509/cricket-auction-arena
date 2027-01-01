@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { canonicalPlayerAttribute, inferImportedValue, importedAttributeType, validateMappedAttribute } from "@/lib/player-attributes";
 
 export const Route = createFileRoute("/_authed/admin/players")({
   head: () => ({ meta: [{ title: "Player management — Cricket Auction Arena" }] }),
@@ -92,7 +93,6 @@ async function readXlsxRows(file) {
 
 const emptyPlayer = () => Object.fromEntries(FIELDS.map(([,key])=>[key,key==="full_name"||key==="bowling_best"?"":key==="base_price"?0:null]));
 const numberFields = new Set(FIELDS.filter(([,k,t])=>t==="number").map(([,k])=>k));
-const integerFields = new Set(["not_outs","runs","highest","thirties","fifties","fours","sixes","ducks","wickets","three_wickets","five_wickets","captaincy_matches"]);
 
 function AdminPlayers() {
   const listFn=useServerFn(listManagedPlayers), saveFn=useServerFn(saveManagedPlayer),
@@ -114,7 +114,10 @@ function AdminPlayers() {
     if(editing.base_price===null||editing.base_price===undefined||!Number.isFinite(Number(editing.base_price))||Number(editing.base_price)<0){toast.error("Enter a valid non-negative Base Price.");return;}
     setBusy(true);
     try{const result=await saveFn({data:{id:editing.id,player:{...emptyPlayer(),...editing,base_price:Number(editing.base_price)}}});
-      if(!result.ok)throw new Error(result.error);toast.success(editing.id?"Player updated.":"Player added.");setEditing(null);await refresh();
+      if(!result.ok)throw new Error(result.error);
+      if(result.errors?.length)toast.error(`Player saved, but active auction snapshot refresh failed in ${result.errors.length} auction(s).`);
+      else toast.success(`Player ${editing.id?"updated":"added"}.${result.playersRefreshed?` Refreshed ${result.playersRefreshed} unsold player snapshot(s) in ${result.roomsRefreshed} active auction(s).`:""}`);
+      setEditing(null);await refresh();
     }catch(e){toast.error(e.message||"Save failed.");}finally{setBusy(false);}
   };
 
@@ -126,26 +129,43 @@ function AdminPlayers() {
       const matrix=isExcel?await readXlsxRows(file):parseCsvClient(await file.text());
       if(!matrix.length)throw new Error("The file is empty.");
       const headers=matrix[0].map(v=>String(v).trim());
-      const missing=FIELDS.map(([label])=>label).filter(label=>!headers.includes(label));
-      if(missing.length)throw new Error(`Missing required column headers: ${missing.join(", ")}`);
-      const index=Object.fromEntries(FIELDS.map(([label,key])=>[key,headers.indexOf(label)]));
+      if(headers.some((header)=>!header))throw new Error("Every column must have a header.");
+      const duplicateHeaders=headers.filter((header,index)=>headers.findIndex((value)=>value.toLowerCase()===header.toLowerCase())!==index);
+      if(duplicateHeaders.length)throw new Error(`Column headers must be unique: ${[...new Set(duplicateHeaders)].join(", ")}`);
+      const mappings=headers.map((label)=>({label,key:canonicalPlayerAttribute(label)}));
+      const mappedIndexes=new Map();
+      mappings.forEach(({key},index)=>{if(key&&!mappedIndexes.has(key))mappedIndexes.set(key,index);});
+      const missing=["full_name","base_price"].filter((key)=>!mappedIndexes.has(key));
+      if(missing.length)throw new Error(`Required columns not found: ${missing.map((key)=>key==="full_name"?"Player Name":"Base Price").join(", ")}.`);
+      const columns=mappings.map(({label,key},index)=>({
+        label,
+        key,
+        type: key && !["full_name","nationality","playing_role","batting_style","bowling_style","previous_team","bowling_best"].includes(key) ? "number"
+          : importedAttributeType(matrix.slice(1).map((row)=>row[index])),
+      }));
       const valid=[],invalid=[];
       matrix.slice(1).forEach((cells,i)=>{
         if(!cells.some(v=>String(v??"").trim()))return;
-        const values={};
-        for(const [label,key,type] of FIELDS){
-          const raw=String(cells[index[key]]??"").trim();
-          if(type==="text")values[key]=raw|| (key==="bowling_best"?null:"");
-          else if(raw==="")values[key]=key==="base_price"?null:null;
-          else {const n=Number(raw.replace(/,/g,""));if(!Number.isFinite(n)||(key==="base_price"&&n<0)||(integerFields.has(key)&&!Number.isInteger(n))){values[key]=null;invalid.push({row:i+2,player:cells[index.full_name]||"",issue:`${label} must be a valid ${key==="base_price"?"non-negative ":""}${integerFields.has(key)?"integer":"number"}`});}else values[key]=n;}
-        }
-        if(!values.full_name)invalid.push({row:i+2,player:"",issue:"Player Name is required"});
-        if(values.base_price===null)invalid.push({row:i+2,player:values.full_name,issue:"Base Price is required"});
-        if(!invalid.some(e=>e.row===i+2))valid.push({row:i+2,values});
+        const values={custom_attributes:{}};
+        const rowErrors=[];
+        mappings.forEach(({label,key},index)=>{
+          const raw=cells[index]??"";
+          const imported=inferImportedValue(raw,key);
+          values.custom_attributes[label]=imported;
+          if(!key)return;
+          if(!mappedIndexes.has(key)||mappedIndexes.get(key)!==index)return;
+          values[key]=imported;
+          const issue=validateMappedAttribute(imported,key);
+          if(issue)rowErrors.push({row:i+2,player:String(cells[mappedIndexes.get("full_name")]||""),issue});
+        });
+        if(!String(values.full_name||"").trim())rowErrors.push({row:i+2,player:"",issue:"Player Name is required"});
+        if(values.base_price==null)rowErrors.push({row:i+2,player:values.full_name||"",issue:"Base Price is required"});
+        if(rowErrors.length)invalid.push(...rowErrors);
+        else valid.push({row:i+2,values});
       });
       const seen=new Set(),duplicates=[];
       valid.forEach(r=>{const key=r.values.full_name.trim().toLowerCase();if(seen.has(key))duplicates.push({row:r.row,player:r.values.full_name,issue:"Duplicate player name in this file"});else seen.add(key);});
-      setPreview({valid,invalid,duplicates,total:matrix.length-1});
+      setPreview({valid,invalid,duplicates,total:matrix.length-1,columns});
     }catch(e){toast.error(e.message||"Unable to read file.");}finally{setBusy(false);}
   };
 
@@ -154,7 +174,8 @@ function AdminPlayers() {
     setBusy(true);
     try{const result=await importFn({data:{fileName,rows:preview.valid,duplicates:duplicateMode}});
       if(!result.ok)throw new Error(result.error);
-      toast.success(`Import complete: ${result.created} added, ${result.updated} updated, ${result.skipped} duplicates skipped.`);
+      toast.success(`Import complete: ${result.created} added, ${result.updated} updated, ${result.skipped} duplicates skipped.${result.playersRefreshed?` Refreshed ${result.playersRefreshed} unsold player snapshot(s) in ${result.roomsRefreshed} active auction(s).`:""}`);
+      if(result.errors?.length)toast.error(`Imported data was not refreshed in ${result.errors.length} active auction(s): ${result.errors.map((error)=>error.roomCode).join(", ")}.`);
       if(result.rejected?.length)toast.error(`${result.rejected.length} rows rejected by server validation.`);
       setPreview(null);setFileName("");if(fileRef.current)fileRef.current.value="";await refresh();
     }catch(e){toast.error(e.message||"Import failed.");}finally{setBusy(false);}
@@ -177,7 +198,8 @@ function AdminPlayers() {
   };
   const exportCsv=()=>{
     const quote=v=>`"${String(v??"").replace(/"/g,'""')}"`;
-    const csv=[FIELDS.map(([label])=>quote(label)).join(","),...filtered.map(p=>FIELDS.map(([,key])=>quote(p[key])).join(","))].join("\r\n");
+    const customHeaders=[...new Set(filtered.flatMap(p=>Object.keys(p.custom_attributes||{})))];
+    const csv=[[...FIELDS.map(([label])=>label),...customHeaders].map(quote).join(","),...filtered.map(p=>[...FIELDS.map(([,key])=>p[key]),...customHeaders.map(key=>p.custom_attributes?.[key])].map(quote).join(","))].join("\r\n");
     const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="players-export.csv";a.click();URL.revokeObjectURL(url);
   };
   const archive=async(p)=>{if(!confirm(`Archive ${p.full_name}? Historical auction data will be preserved.`))return;
@@ -199,14 +221,15 @@ function AdminPlayers() {
     finally{setBusy(false);}
   };
   const exportSelected=()=>{const picked=(rows||[]).filter(p=>selected.includes(p.id));const quote=v=>`"${String(v??"").replace(/"/g,'""')}"`;
-    const csv=[FIELDS.map(([label])=>quote(label)).join(","),...picked.map(p=>FIELDS.map(([,key])=>quote(p[key])).join(","))].join("\r\n");
+    const customHeaders=[...new Set(picked.flatMap(p=>Object.keys(p.custom_attributes||{})))];
+    const csv=[[...FIELDS.map(([label])=>label),...customHeaders].map(quote).join(","),...picked.map(p=>[...FIELDS.map(([,key])=>p[key]),...customHeaders.map(key=>p.custom_attributes?.[key])].map(quote).join(","))].join("\r\n");
     const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="selected-players.csv";a.click();URL.revokeObjectURL(url);};
   const bulkUpdate=async()=>{const n=Number(bulkPrice);if(!selected.length||!Number.isFinite(n)||n<0){toast.error("Select players and enter a valid base price.");return;}
     try{const r=await bulkFn({data:{ids:selected,base_price:n}});toast.success(`${r.updated} players updated.`);setSelected([]);setBulkPrice("");await refresh();}catch(e){toast.error(e.message||"Bulk update failed.");}};
   const toggle=id=>setSelected(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);
 
   return <div className="space-y-4">
-    <PageHeader eyebrow="Host control panel" title="Player Management" description="Import, edit, search, export and manage the central player database. All 21 imported fields are editable." />
+    <PageHeader eyebrow="Host control panel" title="Player Management" description="Import CSV or Excel player data with flexible columns. Recognized fields are mapped automatically; original values and custom attributes are preserved." />
     <div className="grid gap-3 sm:grid-cols-3">
       <Stat label="Total Players" value={rows?.length??"—"}/>
       <Stat label="Showing" value={filtered.length}/>
@@ -230,7 +253,10 @@ function AdminPlayers() {
         {(preview.invalid.length>0||preview.duplicates.length>0)&&<div className="max-h-40 overflow-auto rounded border p-2 text-xs">
           {[...preview.invalid,...preview.duplicates].map((e,i)=><p key={i} className="text-destructive">Row {e.row} · {e.player||"(blank)"} · {e.issue}</p>)}
         </div>}
-        <div className="max-h-64 overflow-auto rounded border"><table className="w-full text-xs"><thead><tr>{FIELDS.map(([label])=><th key={label} className="whitespace-nowrap px-2 py-2 text-left">{label}</th>)}</tr></thead><tbody>{preview.valid.slice(0,50).map(r=><tr key={r.row} className="border-t">{FIELDS.map(([,key])=><td key={key} className="whitespace-nowrap px-2 py-1">{r.values[key]??"—"}</td>)}</tr>)}</tbody></table></div>
+        <div className="rounded border border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
+          Detected columns: {preview.columns.map(({label,key,type})=>`${label} → ${key||"custom"} (${type})`).join(" · ")}
+        </div>
+        <div className="max-h-64 overflow-auto rounded border"><table className="w-full text-xs"><thead><tr>{preview.columns.map(({label})=><th key={label} className="whitespace-nowrap px-2 py-2 text-left">{label}</th>)}</tr></thead><tbody>{preview.valid.slice(0,50).map(r=><tr key={r.row} className="border-t">{preview.columns.map(({label,key})=><td key={label} className="whitespace-nowrap px-2 py-1">{(key?r.values[key]:r.values.custom_attributes[label])??"—"}</td>)}</tr>)}</tbody></table></div>
       </div>}
     </SectionCard>
     <SectionCard title="Player database">
@@ -275,7 +301,7 @@ function AdminPlayers() {
     </SectionCard>
     <Dialog open={!!editing} onOpenChange={v=>!v&&setEditing(null)}>
       <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
-        <DialogHeader><DialogTitle>{editing?.id?"Edit player — all 21 fields":"Add player"}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{editing?.id?"Edit player":"Add player"}</DialogTitle></DialogHeader>
         {editing&&<div className="grid gap-3 sm:grid-cols-2">
           {FIELDS.map(([label,key,type])=><div key={key} className="space-y-1"><Label>{label}{(key==="full_name"||key==="base_price")?" *":""}</Label>
             <Input type={type==="number"?"number":"text"} min={type==="number"?"0":undefined} step="any" value={editing[key]??""} onChange={e=>change(key,e.target.value)} placeholder={key==="base_price"?"Required": "Optional"}/>

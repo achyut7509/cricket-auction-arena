@@ -1,18 +1,37 @@
 import { createServerFn } from "@tanstack/react-start";
+import { createServerOnlyFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
+import { isRefreshableSnapshotStatus, projectPlayerSnapshotAttributes } from "@/lib/player-attributes";
+
+const dbServer = createServerOnlyFn(async () => import("@/lib/db.server"));
+const publishRoomUpdate = async (...args) => (await dbServer()).publishRoomUpdate(...args);
+const activeAuctionStatuses = ["WAITING", "READY", "AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"];
 
 const nullableNumber = z.number().finite().nullable().optional();
 const nullableInteger = z.number().finite().int().nullable().optional();
+const importedValue = z.union([z.string(), z.number().finite(), z.boolean(), z.null()]);
 const playerSchema = z.object({
   full_name: z.string().trim().min(1).max(120),
   not_outs: nullableInteger, runs: nullableInteger, highest: nullableInteger,
   batting_avg: nullableNumber, batting_sr: nullableNumber, thirties: nullableInteger,
-  fifties: nullableInteger, fours: nullableInteger, sixes: nullableInteger, ducks: nullableInteger,
+  fifties: nullableInteger, hundreds: nullableInteger, fours: nullableInteger, sixes: nullableInteger, ducks: nullableInteger,
   wickets: nullableInteger, bowling_best: z.string().max(40).nullable().optional(),
   three_wickets: nullableInteger, five_wickets: nullableInteger, economy: nullableNumber,
   bowling_sr: nullableNumber, bowling_avg: nullableNumber, captaincy_matches: nullableInteger,
   captaincy_win_percentage: nullableNumber, base_price: z.number().finite().min(0),
+  catches: nullableInteger, stumpings: nullableInteger, run_outs: nullableInteger,
+  balls_faced: nullableInteger, innings: nullableInteger, seasons_played_count: nullableInteger,
+  recent_performance_score: nullableNumber, recent_form_score: nullableNumber, last_5_matches_score: nullableNumber,
+  nationality: z.string().max(120).nullable().optional(),
+  playing_role: z.string().max(120).nullable().optional(),
+  batting_style: z.string().max(120).nullable().optional(),
+  bowling_style: z.string().max(120).nullable().optional(),
+  previous_team: z.string().max(160).nullable().optional(),
+  matches: nullableInteger,
+  experience: nullableNumber,
+  player_of_match_awards: nullableInteger,
+  custom_attributes: z.record(z.string(), importedValue).optional(),
 });
 
 async function requireHost(context) {
@@ -27,8 +46,71 @@ function keyFor(name) {
 function cleanPlayer(input) {
   const parsed = playerSchema.parse(input);
   const result = {};
-  for (const key of Object.keys(parsed)) result[key] = parsed[key] === undefined ? null : parsed[key];
+  for (const [key, value] of Object.entries(parsed)) {
+    if (value !== undefined) result[key] = value;
+  }
   return result;
+}
+
+async function refreshOpenAuctionPlayerSnapshots(db, players, user) {
+  const byPlayerKey = new Map((players || []).filter((player) => player.player_key).map((player) => [player.player_key, player]));
+  if (!byPlayerKey.size) return { roomsRefreshed: 0, playersRefreshed: 0, errors: [] };
+  const roomPages = await Promise.all(activeAuctionStatuses.map((status) =>
+    db.entities.AuctionRoom.filter({ status }, { limit: 500 }),
+  ));
+  const rooms = [...new Map(roomPages.flatMap((page) => page.items || page).map((room) => [room.id, room])).values()];
+  let roomsRefreshed = 0;
+  let playersRefreshed = 0;
+  const errors = [];
+
+  for (const room of rooms) {
+    try {
+      const poolPage = await db.entities.AuctionPlayerPool.filter({ room_id: room.id }, { limit: 10000 });
+      const updates = (poolPage.items || poolPage)
+        .filter((poolPlayer) =>
+          isRefreshableSnapshotStatus(poolPlayer.status)
+          && byPlayerKey.has(poolPlayer.player_key),
+        )
+        .map((poolPlayer) => ({
+          id: poolPlayer.id,
+          ...projectPlayerSnapshotAttributes(byPlayerKey.get(poolPlayer.player_key)),
+        }));
+      if (!updates.length) continue;
+
+      for (let i = 0; i < updates.length; i += 100) {
+        await db.entities.AuctionPlayerPool.bulkUpdate(updates.slice(i, i + 100));
+      }
+
+      const latestRoom = await db.entities.AuctionRoom.get(room.id);
+      const eventSequence = Number(latestRoom?.event_sequence || 0) + 1;
+      const timestamp = Date.now();
+      await db.entities.AuctionRoom.update(room.id, {
+        event_sequence: eventSequence,
+        last_event_at: timestamp,
+      });
+      await db.entities.AuctionEvent.create({
+        room_id: room.id,
+        event_type: "player_data_updated",
+        message: "Imported player attributes refreshed for unsold lots",
+        actor_name: user.full_name || user.email,
+        event_id: crypto.randomUUID(),
+        event_sequence: eventSequence,
+        auction_version: Number(latestRoom?.auction_version || 0),
+        server_timestamp: timestamp,
+      });
+      const published = await publishRoomUpdate(room.room_code, {
+        type: "player_data_updated",
+        refresh: true,
+        serverNow: timestamp,
+      });
+      if (!published) throw new Error("Room refresh notification could not be published.");
+      roomsRefreshed++;
+      playersRefreshed += updates.length;
+    } catch (error) {
+      errors.push({ roomCode: room.room_code, message: error.message || "Could not refresh the active auction snapshot." });
+    }
+  }
+  return { roomsRefreshed, playersRefreshed, errors };
 }
 
 export const listManagedPlayers = createServerFn({method:"GET"})
@@ -58,7 +140,13 @@ export const saveManagedPlayer = createServerFn({method:"POST"})
         updated_values:player, created_by:user.email, imported_at:new Date().toISOString()
       });
       await db.entities.PlayerMaster.update(data.id,{...player,updated_by:user.email,updated_at:new Date().toISOString()});
-      return {ok:true,id:data.id,auditId:history.id};
+      const snapshotRefresh = await refreshOpenAuctionPlayerSnapshots(db, [{ ...old, ...player }], user);
+      if(snapshotRefresh.errors.length) {
+        await db.entities.ImportHistory.update(history.id,{status:"partial",snapshot_refresh_errors:snapshotRefresh.errors});
+      } else {
+        await db.entities.ImportHistory.update(history.id,{rooms_refreshed:snapshotRefresh.roomsRefreshed,players_refreshed:snapshotRefresh.playersRefreshed});
+      }
+      return {ok:true,id:data.id,auditId:history.id,...snapshotRefresh};
     }
     const all=await db.entities.PlayerMaster.filter({full_name:player.full_name},{limit:100});
     const duplicate=(all.items||all).find(p=>p.is_archived!==true);
@@ -81,7 +169,7 @@ export const importManagedPlayers = createServerFn({method:"POST"})
     const user=await requireHost(context); const db=context.getDB().asServiceRole;
     const all=await db.entities.PlayerMaster.list({limit:10000});
     const byName=new Map((all.items||all).filter(p=>p.is_archived!==true).map(p=>[String(p.full_name||"").trim().toLowerCase(),p]));
-    let created=0,updated=0,skipped=0; const rejected=[];
+    let created=0,updated=0,skipped=0; const rejected=[],updatedMasters=[];
     for(let i=0;i<data.rows.length;i+=100){
       const creates=[], updates=[];
       for(const entry of data.rows.slice(i,i+100)){
@@ -89,7 +177,17 @@ export const importManagedPlayers = createServerFn({method:"POST"})
           const p=cleanPlayer(entry.values); const name=p.full_name.toLowerCase(); const old=byName.get(name);
           if(old){
             if(data.duplicates==="skip"){skipped++;continue;}
-            updates.push({id:old.id,...p,updated_by:user.email,updated_at:new Date().toISOString()}); updated++; continue;
+            const updatedMaster={
+              ...old,...p,
+              custom_attributes:{...(old.custom_attributes||{}),...(p.custom_attributes||{})},
+              updated_by:user.email,updated_at:new Date().toISOString()
+            };
+            updates.push({
+              id:old.id,...updatedMaster
+            });
+            updatedMasters.push(updatedMaster);
+            byName.set(name,updatedMaster);
+            updated++; continue;
           }
           const id=crypto.randomUUID();
           const fresh={...p,id,player_key:`${keyFor(p.full_name)}-${id.slice(0,8)}`,player_id:id,
@@ -100,14 +198,18 @@ export const importManagedPlayers = createServerFn({method:"POST"})
       if(creates.length) await db.entities.PlayerMaster.bulkCreate(creates);
       if(updates.length) await db.entities.PlayerMaster.bulkUpdate(updates);
     }
+    const snapshotRefresh=await refreshOpenAuctionPlayerSnapshots(db,updatedMasters,user);
     await db.entities.ImportHistory.create({
       administrator_id:user.id,administrator_email:user.email,file_name:data.fileName,
       import_type:"host_player_master",mode:data.duplicates,successful_rows:created+updated,
       updated_rows:updated,rejected_rows:rejected.length,duplicate_rows:skipped,
       rejected_preview:rejected.slice(0,100).map(r=>`Row ${r.row}: ${r.reason}`),
-      imported_at:new Date().toISOString(),status:rejected.length?"partial":"success"
+      rooms_refreshed:snapshotRefresh.roomsRefreshed,
+      players_refreshed:snapshotRefresh.playersRefreshed,
+      snapshot_refresh_errors:snapshotRefresh.errors,
+      imported_at:new Date().toISOString(),status:rejected.length||snapshotRefresh.errors.length?"partial":"success"
     });
-    return {ok:true,created,updated,skipped,rejected};
+    return {ok:true,created,updated,skipped,rejected,...snapshotRefresh};
   });
 
 export const archiveManagedPlayer = createServerFn({method:"POST"})
