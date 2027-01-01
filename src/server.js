@@ -9,7 +9,7 @@ const handler = createStartHandler({ handler: defaultStreamHandler });
 
 // Bump this identifier for every production repair so the deployed Worker can
 // be distinguished from stale Cloudflare deployments and cached frontend builds.
-export const AUCTION_BUILD_ID = '2026-12-29-unsold-auction-r1';
+export const AUCTION_BUILD_ID = '2027-01-01-bidder-capacity-r1';
 
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), {
@@ -42,7 +42,7 @@ export default {
                 app: 'Cricket Auction Arena',
                 build: AUCTION_BUILD_ID,
                 worker: AUCTION_BUILD_ID,
-                timestamp: '2026-12-29',
+                timestamp: '2027-01-01',
             });
         }
         if (url.pathname === '/api/admin/live') {

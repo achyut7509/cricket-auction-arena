@@ -2,6 +2,7 @@ import { getLotEndAfterBid, isInsideFinalBidWindow } from "@/lib/bid-rules";
 import { env } from 'cloudflare:workers';
 import { postgresDatabase } from "@/lib/postgres.server";
 import { passwordHash } from "@/lib/password-hash";
+import { getUniqueActiveBidders } from "@/lib/auction-participants";
 
 const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','ScoringConfiguration','TeamSquad','TournamentLeaderboardSnapshot','User'];
 const HOST_USERNAME = 'host@123';
@@ -19,6 +20,90 @@ function ensureEntityTable(_database, table) {
 }
 const parse = (row) => row ? ({ id: row.id, ...(typeof row.data === 'string' ? JSON.parse(row.data) : row.data), created_date: row.created_date, updated_date: row.updated_date }) : null;
 const json = (value) => JSON.stringify(value ?? {});
+
+async function reconcileAuctionRoomParticipants(database, client, roomId) {
+  const roomRow = await database.prepare("SELECT * FROM entity_auctionroom WHERE id=? FOR UPDATE")
+    .bind(String(roomId))
+    .first(client);
+  if (!roomRow) return { ok: false, error: "Room not found." };
+  const room = parse(roomRow);
+  const maxBidders = Math.max(1, Number(room.max_bidders) || 10);
+  const bidderRows = await database.prepare(`
+    SELECT * FROM entity_auctionparticipant
+    WHERE json_extract(data, '$.room_id') = ?
+      AND COALESCE(data ->> 'leave_status', '') <> 'left'
+      AND COALESCE(data ->> 'is_spectator', 'false') <> 'true'
+      AND COALESCE(data ->> 'participant_role', 'bidder') <> 'spectator'
+    ORDER BY created_date ASC, id ASC
+    FOR UPDATE
+  `).bind(String(roomId)).all(client);
+  const activeBidders = (bidderRows.results || []).map(parse);
+  const capacityApplies = ["WAITING", "READY"].includes(room.status);
+  const bidders = getUniqueActiveBidders(
+    activeBidders,
+    capacityApplies ? maxBidders : Number.POSITIVE_INFINITY,
+  );
+
+  if (!capacityApplies) {
+    return { ok: true, room, bidders, maxBidders, excessBidders: [], repaired: false };
+  }
+
+  const keptIds = new Set(bidders.map((participant) => participant.id));
+  const excessBidders = activeBidders.filter((participant) => !keptIds.has(participant.id));
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  for (const participant of excessBidders) {
+    const updated = {
+      ...participant,
+      leave_status: "left",
+      left_at: now,
+      connection_status: "disconnected",
+      is_spectator: true,
+      participant_role: "spectator",
+      capacity_reconciled_at: now,
+    };
+    delete updated.id;
+    delete updated.created_date;
+    delete updated.updated_date;
+    await database.prepare("UPDATE entity_auctionparticipant SET data=?, updated_date=? WHERE id=?")
+      .bind(json(updated), nowIso, String(participant.id))
+      .run(client);
+  }
+
+  const spectatorRow = await database.prepare(`
+    SELECT COUNT(DISTINCT COALESCE(NULLIF(data ->> 'user_id', ''), id)) AS count
+    FROM entity_auctionparticipant
+    WHERE json_extract(data, '$.room_id') = ?
+      AND COALESCE(data ->> 'leave_status', '') <> 'left'
+      AND (
+        COALESCE(data ->> 'is_spectator', 'false') = 'true'
+        OR data ->> 'participant_role' = 'spectator'
+      )
+  `).bind(String(roomId)).first(client);
+  const spectatorCount = Number(spectatorRow?.count || 0);
+  const expectedStatus = bidders.length >= 2 ? "READY" : "WAITING";
+  const repaired = excessBidders.length > 0
+    || Number(room.bidder_count || 0) !== bidders.length
+    || Number(room.spectator_count || 0) !== spectatorCount
+    || Number(room.participant_count || 0) !== bidders.length + spectatorCount
+    || room.status !== expectedStatus;
+  const nextRoom = {
+    ...room,
+    bidder_count: bidders.length,
+    spectator_count: spectatorCount,
+    participant_count: bidders.length + spectatorCount,
+    status: expectedStatus,
+  };
+  const roomData = { ...nextRoom };
+  delete roomData.id;
+  delete roomData.created_date;
+  delete roomData.updated_date;
+  await database.prepare("UPDATE entity_auctionroom SET data=?, updated_date=? WHERE id=?")
+    .bind(json(roomData), nowIso, String(roomId))
+    .run(client);
+
+  return { ok: true, room: nextRoom, bidders, maxBidders, excessBidders, repaired };
+}
 
 function whereSql(query = {}) {
   const clauses = [], values = [];
@@ -147,6 +232,155 @@ export function entityStore(database = null) {
       async bulkUpdate(rows=[]) { await ensureEntityTable(D, table); const out=[]; const statements=[]; for(const row of rows){const {id,...patch}=row;const old=await this.get(id);if(!old)continue;const merged={...old,...patch};delete merged.id;delete merged.created_date;const now=new Date().toISOString();out.push({id,...merged,created_date:old.created_date,updated_date:now});statements.push(D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=?`).bind(json(merged),now,String(id)));}for(let i=0;i<statements.length;i+=80)await D.batch(statements.slice(i,i+80));return out; },
     };
   }
+  api.AuctionParticipant.reconcileAuctionRoom = async (roomId) =>
+    D.transaction((client) => reconcileAuctionRoomParticipants(D, client, roomId));
+  api.AuctionParticipant.joinAuctionRoom = async (roomId, userId, participantData) =>
+    D.transaction(async (client) => {
+      const reconciliation = await reconcileAuctionRoomParticipants(D, client, roomId);
+      if (!reconciliation.ok) return reconciliation;
+      const room = reconciliation.room;
+      if (room.status === "DELETED" || room.deletion_status === "deleted") {
+        return { ok: false, error: "This auction has been deleted." };
+      }
+      if (participantData.participant_role !== "spectator" && !["WAITING", "READY"].includes(room.status)) {
+        return { ok: false, error: "This auction has already started." };
+      }
+
+      const maxBidders = reconciliation.maxBidders;
+      const canonicalBidders = reconciliation.bidders;
+      const excessBidders = reconciliation.excessBidders || [];
+      const bidderCountWasStale = reconciliation.repaired;
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+
+      const userRows = await D.prepare(`
+        SELECT * FROM entity_auctionparticipant
+        WHERE json_extract(data, '$.room_id') = ?
+          AND json_extract(data, '$.user_id') = ?
+        ORDER BY created_date ASC, id ASC
+        FOR UPDATE
+      `).bind(String(roomId), String(userId)).all(client);
+      const existingRows = (userRows.results || []).map(parse);
+      const existingActive = existingRows.find((participant) => participant.leave_status !== "left");
+      const wasDemoted = excessBidders.some((participant) => String(participant.user_id) === String(userId));
+      let joinedParticipant = null;
+      let rejoined = false;
+      let full = false;
+      let bidderCount = canonicalBidders.length;
+
+      if (existingActive) {
+        joinedParticipant = {
+          ...existingActive,
+          connection_status: "connected",
+          leave_status: "",
+          reconnected_at: now,
+        };
+        const updated = { ...joinedParticipant };
+        delete updated.id;
+        delete updated.created_date;
+        delete updated.updated_date;
+        await D.prepare("UPDATE entity_auctionparticipant SET data=?, updated_date=? WHERE id=?")
+          .bind(json(updated), nowIso, String(existingActive.id))
+          .run(client);
+        rejoined = true;
+      } else {
+        const previousParticipant = existingRows[0];
+        const isPreviousSpectator = previousParticipant
+          && (previousParticipant.is_spectator || previousParticipant.participant_role === "spectator");
+        const wantsBidder = participantData.participant_role !== "spectator";
+
+        if (wantsBidder && (wasDemoted || bidderCount >= maxBidders)) {
+          full = true;
+        } else if (previousParticipant) {
+          joinedParticipant = {
+            ...previousParticipant,
+            connection_status: "connected",
+            leave_status: "",
+            reconnected_at: now,
+          };
+          const updated = { ...joinedParticipant };
+          delete updated.id;
+          delete updated.created_date;
+          delete updated.updated_date;
+          await D.prepare("UPDATE entity_auctionparticipant SET data=?, updated_date=? WHERE id=?")
+            .bind(json(updated), nowIso, String(previousParticipant.id))
+            .run(client);
+          if (!isPreviousSpectator) {
+            canonicalBidders.push(joinedParticipant);
+            bidderCount += 1;
+          }
+          rejoined = true;
+        } else if (wantsBidder && bidderCount >= maxBidders) {
+          full = true;
+        } else {
+          const id = participantData.id || crypto.randomUUID();
+          const payload = { ...participantData };
+          delete payload.id;
+          await D.prepare("INSERT INTO entity_auctionparticipant(id,data,created_date,updated_date) VALUES(?,?,?,?)")
+            .bind(id, json(payload), nowIso, nowIso)
+            .run(client);
+          joinedParticipant = { id, ...payload, created_date: nowIso, updated_date: nowIso };
+          if (wantsBidder) {
+            canonicalBidders.push(joinedParticipant);
+            bidderCount += 1;
+          }
+        }
+      }
+
+      const spectatorRow = await D.prepare(`
+        SELECT COUNT(DISTINCT COALESCE(NULLIF(data ->> 'user_id', ''), id)) AS count
+        FROM entity_auctionparticipant
+        WHERE json_extract(data, '$.room_id') = ?
+          AND COALESCE(data ->> 'leave_status', '') <> 'left'
+          AND (
+            COALESCE(data ->> 'is_spectator', 'false') = 'true'
+            OR data ->> 'participant_role' = 'spectator'
+          )
+      `).bind(String(roomId)).first(client);
+      const spectatorCount = Number(spectatorRow?.count || 0);
+      const actualBidderCount = canonicalBidders.length;
+      const repaired = excessBidders.length > 0
+        || bidderCountWasStale
+        || Number(room.spectator_count || 0) !== spectatorCount
+        || Number(room.participant_count || 0) !== actualBidderCount + spectatorCount;
+      const nextRoom = {
+        ...room,
+        bidder_count: actualBidderCount,
+        spectator_count: spectatorCount,
+        participant_count: actualBidderCount + spectatorCount,
+        status: ["WAITING", "READY"].includes(room.status)
+          ? (actualBidderCount >= 2 ? "READY" : "WAITING")
+          : room.status,
+        lot_seq: Number(room.lot_seq || 0) + (joinedParticipant && !rejoined ? 1 : 0),
+      };
+      const roomData = { ...nextRoom };
+      delete roomData.id;
+      delete roomData.created_date;
+      delete roomData.updated_date;
+      await D.prepare("UPDATE entity_auctionroom SET data=?, updated_date=? WHERE id=?")
+        .bind(json(roomData), nowIso, String(roomId))
+        .run(client);
+
+      if (full) {
+        return {
+          ok: false,
+          error: `This room is full (${actualBidderCount}/${maxBidders} bidders).`,
+          repaired,
+          bidderCount: actualBidderCount,
+          maxBidders,
+        };
+      }
+      return {
+        ok: true,
+        roomCode: room.room_code,
+        participantId: joinedParticipant.id,
+        participant: joinedParticipant,
+        rejoined,
+        repaired,
+        bidderCount: actualBidderCount,
+        maxBidders,
+      };
+    });
   return { entities: api, asServiceRole: { entities: api } };
 }
 

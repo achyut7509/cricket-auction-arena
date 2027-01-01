@@ -149,6 +149,29 @@ class PostgresDatabase {
       if (ownsClient) await client.end();
     }
   }
+
+  async transaction(callback) {
+    const context = requestContext.getStore();
+    const ownsClient = context?.database !== this;
+    const client = ownsClient ? createClient(this.connectionString) : await this.requestClient(context);
+
+    try {
+      if (ownsClient) await client.connect();
+      await client.query("BEGIN");
+      const result = await callback(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], "PostgreSQL transaction failed and its rollback also failed.");
+      }
+      throw error;
+    } finally {
+      if (ownsClient) await client.end();
+    }
+  }
 }
 
 export function postgresDatabase(workerEnv) {
