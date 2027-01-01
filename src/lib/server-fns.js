@@ -154,30 +154,44 @@ function publicRoomState(room) {
 
 async function calculateMaximumBid(db, room, participant, currentPlayerKey = room.current_lot_key) {
     const remainingPurse = Math.max(0, Number(participant.purse_remaining || 0));
-    const maxSlots = Math.max(0, Number(room.max_squad_size || room.squad_size || 0) - Number(participant.players_count || 0));
-    const requiredSlots = maxSlots;
+    const playersCount = Math.max(0, Number(participant.players_count || 0));
+    const maxSlots = Math.max(0, Number(room.max_squad_size || room.squad_size || 0) - playersCount);
     if (maxSlots <= 0) return { amount: 0, insufficientPool: false };
 
-    const playerPage = await db.entities.AuctionPlayerPool.filter(
-        { room_id: room.id, status: "available", auction_round: Math.max(1, Number(room.auction_round || 1)) },
-        { sort: "base_price", limit: 500 },
-    );
-    const players = (playerPage.items || playerPage).filter((p) =>
-        p.status !== "sold"
-        && p.status !== "unsold"
-        && p.status !== "skipped"
-        && p.player_key !== currentPlayerKey
-    );
-    // Reserve enough money to complete the mandatory minimum squad, not optional slots.
+    const requiredSlots = Math.max(0, Number(room.min_squad_size || room.squad_size || 0) - playersCount);
     const reserveSlots = Math.max(0, requiredSlots - 1);
-    if (reserveSlots > 0 && players.length < reserveSlots) {
+    let futurePlayers = [];
+    if (reserveSlots > 0) {
+        const playerPage = await db.entities.AuctionPlayerPool.filter(
+            { room_id: room.id, status: "available", auction_round: Math.max(1, Number(room.auction_round || 1)) },
+            { sort: "base_price", limit: 500 },
+        );
+        futurePlayers = (playerPage.items || playerPage)
+            .filter((p) =>
+                p.status !== "sold"
+                && p.status !== "unsold"
+                && p.status !== "skipped"
+                && p.player_key !== currentPlayerKey
+            )
+            .sort((a, b) => Number(a.base_price) - Number(b.base_price));
+    }
+    if (reserveSlots > 0 && futurePlayers.length < reserveSlots) {
         return { amount: 0, insufficientPool: true };
     }
+    const fallbackBasePrice = Math.max(0, Number(room.min_player_price || 0));
+    const futurePlayerBasePrices = futurePlayers
+        .map((player) => {
+            const basePrice = Number(player.base_price);
+            return Number.isFinite(basePrice) && basePrice >= 0 ? basePrice : fallbackBasePrice;
+        })
+        .sort((a, b) => a - b)
+        .slice(0, reserveSlots);
     return {
         amount: calculateMaximumAffordableBid({
             remainingPurse,
             remainingSlots: requiredSlots,
-            minimumPlayerPrice: Math.max(0, Number(room.min_player_price || 0)),
+            minimumPlayerPrice: fallbackBasePrice,
+            futurePlayerBasePrices,
         }),
         insufficientPool: false,
     };

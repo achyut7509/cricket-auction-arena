@@ -227,6 +227,27 @@ test("maximum affordable bid preserves minimum price for the remaining two slots
     }), 560);
 });
 
+test("maximum bid reserves the actual cheapest future base prices for mandatory slots", () => {
+    assert.equal(calculateMaximumAffordableBid({
+        remainingPurse: 100,
+        remainingSlots: 5,
+        minimumPlayerPrice: 20,
+        futurePlayerBasePrices: [5, 5, 5, 5],
+    }), 80);
+    assert.equal(calculateMaximumAffordableBid({
+        remainingPurse: 100,
+        remainingSlots: 4,
+        minimumPlayerPrice: 5,
+        futurePlayerBasePrices: [10, 5, 20],
+    }), 65);
+    assert.equal(calculateMaximumAffordableBid({
+        remainingPurse: 100,
+        remainingSlots: 5,
+        minimumPlayerPrice: 5,
+        futurePlayerBasePrices: [5, 5, 5],
+    }), 0);
+});
+
 test("multiplier quick bids use the configured 1, 2, 3, 5 and 10 tiers", () => {
     const room = { bid_increment_mode: "multiplier", base_bid_increment: 5, allowed_bid_multipliers: [1, 2, 3, 5, 10] };
     assert.equal(getRoomBidIncrement(room), 5);

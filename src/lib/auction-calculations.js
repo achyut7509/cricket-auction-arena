@@ -34,11 +34,23 @@ export function calculateTeamPurse({ startingPurse, spentPurse, squadSize, playe
     };
 }
 
-export function calculateMaximumAffordableBid({ remainingPurse, remainingSlots, minimumPlayerPrice }) {
+export function calculateMaximumAffordableBid({
+    remainingPurse,
+    remainingSlots,
+    minimumPlayerPrice,
+    futurePlayerBasePrices,
+}) {
     const purse = Math.max(0, Number(remainingPurse) || 0);
     const slotsAfterPurchase = Math.max(0, (Number(remainingSlots) || 0) - 1);
     const minimum = Math.max(0, Number(minimumPlayerPrice) || 0);
-    return Math.max(0, Math.min(purse, purse - slotsAfterPurchase * minimum));
+    const futurePrices = Array.isArray(futurePlayerBasePrices)
+        ? futurePlayerBasePrices.map(Number).filter((price) => Number.isFinite(price) && price >= 0).sort((a, b) => a - b)
+        : null;
+    if (futurePrices && futurePrices.length < slotsAfterPurchase) return 0;
+    const reserve = futurePrices
+        ? futurePrices.slice(0, slotsAfterPurchase).reduce((total, price) => total + price, 0)
+        : slotsAfterPurchase * minimum;
+    return Math.max(0, Math.min(purse, purse - reserve));
 }
 
 
