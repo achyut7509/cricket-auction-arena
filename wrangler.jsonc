@@ -6,6 +6,12 @@
     "nodejs_compat"
   ],
   "main": "src/server.js",
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "5c3e1a2c32714774912a4fd74b4ea130"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -16,10 +22,18 @@
   ],
   "durable_objects": {
     "bindings": [
-      { "name": "ROOMS", "class_name": "RoomRealtimeDurableObject" }
+      {
+        "name": "ROOMS",
+        "class_name": "RoomRealtimeDurableObject"
+      }
     ]
   },
   "migrations": [
-    { "tag": "v1-room-realtime", "new_sqlite_classes": ["RoomRealtimeDurableObject"] }
+    {
+      "tag": "v1-room-realtime",
+      "new_sqlite_classes": [
+        "RoomRealtimeDurableObject"
+      ]
+    }
   ]
 }

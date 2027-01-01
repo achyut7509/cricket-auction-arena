@@ -6,12 +6,12 @@ A self-hostable React 19 + TanStack Start cricket auction application. Base44 SD
 
 - UI: React 19, TanStack Start, Vite
 - Backend: TanStack Start server functions
-- Database: Cloudflare D1 (SQLite-compatible)
-- Local development database: Wrangler's local D1 SQLite database
+- Database: PostgreSQL via Cloudflare Hyperdrive
+- Local development database: PostgreSQL configured through Wrangler's local Hyperdrive emulator
 - Authentication: application-owned email/password accounts and database-backed sessions
-- Deployment: Cloudflare Workers + D1
+- Deployment: Cloudflare Workers + Hyperdrive + PostgreSQL
 
-The D1 database uses a JSON document per entity row to preserve the existing entity fields and avoid destructive schema assumptions. Entity data is indexed by entity id and timestamps. The migration creates the existing entity collections.
+Entity records use a PostgreSQL `JSONB` document to preserve existing fields. Authentication and session records have dedicated PostgreSQL columns.
 
 ## Requirements
 
@@ -23,11 +23,28 @@ The D1 database uses a JSON document per entity row to preserve the existing ent
 
 ```powershell
 npm install
+```
+
+Copy `.env.example` to the ignored `.env` file and set `DATABASE_URL` to the target database. Set `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` to the PostgreSQL database the local app should use; these can be different if you want an isolated local database. `DATABASE_URL` is used by the schema and migration scripts; Wrangler uses the Hyperdrive variable for local runtime connections.
+
+```powershell
 npm run db:init
 npm run dev
 ```
 
-Open the local URL printed by Vite. The Wrangler Cloudflare Vite plugin uses a local SQLite-backed D1 database; no Base44 login or cloud service is needed for local development. Local database files are stored under `.wrangler/state` and are ignored by Git.
+Open the local URL printed by Vite.
+
+## Migrate Cloudflare D1 to PostgreSQL
+
+1. Authenticate Wrangler (`npx wrangler login`) and set `DATABASE_URL` to the target PostgreSQL URL in your local environment. Initialize its schema with `npm run db:init`.
+2. Confirm that `wrangler.jsonc` points at the intended Cloudflare D1 database and that PostgreSQL is the intended destination.
+3. Run the explicit import command:
+
+   ```powershell
+   npm run db:migrate:d1 -- --apply
+   ```
+
+Stop writes to the source application while importing. The importer reads application tables (`users`, `sessions`, and `entity_*`) from remote D1 and upserts records by `id` in PostgreSQL. It does not delete D1 data or clear PostgreSQL tables. Back up the destination first; duplicate unique values or incompatible schema will stop the import and report an error.
 
 ## Host login
 
@@ -43,38 +60,32 @@ The Host is sent directly to `/admin/players`. Player database operations are au
 Create an account through `/register`. The first registered account is a normal user. Promote an account to administrator in local development with:
 
 ```powershell
-npx wrangler d1 execute cricket-auction-db --local --command "UPDATE users SET role='admin' WHERE email='your-email@example.com'"
+psql $env:DATABASE_URL -c "UPDATE users SET role='admin' WHERE email='your-email@example.com'"
 ```
 
-For hosted deployment, use the same command with `--remote` after applying the remote migration.
+For hosted deployment, run the statement against the PostgreSQL database configured by Hyperdrive.
 
 ## Deploy to Cloudflare
 
-1. Create a D1 database:
+1. Create a Hyperdrive configuration for PostgreSQL in the Cloudflare dashboard, then replace the local/generated `HYPERDRIVE` ID in `wrangler.jsonc` with its ID. Keep the connection string in Hyperdrive; do not commit it.
+2. Apply the PostgreSQL schema from a trusted local shell with `DATABASE_URL` set:
 
    ```powershell
-   npx wrangler d1 create cricket-auction-db
+   npm run db:init
    ```
 
-2. Copy the returned `database_id` into `wrangler.jsonc` (replace the placeholder).
-3. Apply the schema remotely:
-
-   ```powershell
-   npm run db:init:remote
-   ```
-
-4. Authenticate Wrangler and deploy:
+3. Authenticate Wrangler and deploy:
 
    ```powershell
    npx wrangler login
    npm run deploy
    ```
 
-The deployed Worker uses the same D1 binding and schema as local development. The Cloudflare free plan has request, storage, and compute quotas; it is not unlimited. Load-test expected bidder/spectator concurrency before a public event.
+The existing D1 binding remains configured only as the source for the one-time import; application reads and writes use Hyperdrive/PostgreSQL. Durable Objects remain enabled for live-auction realtime events. Hyperdrive must point to a network-accessible PostgreSQL endpoint; a developer machine's `localhost` URL is only reachable when running locally. The Cloudflare free plan has request, storage, and compute quotas; it is not unlimited.
 
 ## Data model
 
-The migration creates collections for the central PlayerMaster database, auction rooms, player pools, participants, bids, results, matches, platform settings, and application authentication.
+The PostgreSQL migration creates JSONB-backed collections for the central PlayerMaster database, auction rooms, player pools, participants, bids, results, matches, platform settings, and application authentication.
 Auction pools are built exclusively from Host-imported or Host-created player records. The application does not fetch external player data or generate a player pool automatically.
 
 ## Live auction roles and bidding
@@ -82,16 +93,16 @@ Auction pools are built exclusively from Host-imported or Host-created player re
 - Room members can join as a bidder or spectator.
 - Bidder and spectator roles are stored in the auction participant record and enforced by server functions.
 - Spectators receive live room snapshots but cannot place open or sealed bids.
-- Room state is refreshed once per second by the live room client and reconstructed from persisted D1 state after reconnect.
+- Room state is refreshed once per second by the live room client and reconstructed from persisted PostgreSQL state after reconnect.
 - Auction rooms support configurable base increments, allowed multipliers, All-In bidding, bid timers and countdown extensions.
 - Maximum affordable bids reserve purse for remaining mandatory squad slots before accepting a bid.
 
 ## Security notes
 
-- New accounts are saved in D1 together with a login session, so registration signs the user in immediately. Passwords are PBKDF2-SHA-256 hashes with per-user salts and 100,000 iterations (the Cloudflare Workers Web Crypto limit).
+- New accounts are saved in PostgreSQL together with a login session, so registration signs the user in immediately. Passwords are PBKDF2-SHA-256 hashes with per-user salts and 100,000 iterations (the Cloudflare Workers Web Crypto limit).
 - The default Host account is provisioned on its first login if it does not already exist. Existing accounts are not overwritten.
 - Existing passwords hashed with 210,000 iterations cannot be verified by this Worker; those accounts must be reset or recreated after a safe data backup.
-- Sessions are stored as SHA-256 token hashes and expire after 30 days.
+- Sessions are stored as SHA-256 token hashes in PostgreSQL and expire after 30 days.
 - Admin-only write operations are checked on the server.
 - Configure HTTPS on production; session cookies are marked Secure when served over HTTPS.
 - Social login, MFA, email OTP, and email-based password reset were Base44-hosted services and are not silently simulated. They are disabled in this standalone edition until an independent provider is configured.

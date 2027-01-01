@@ -1,5 +1,6 @@
 import { getLotEndAfterBid, isInsideFinalBidWindow } from "@/lib/bid-rules";
 import { env } from 'cloudflare:workers';
+import { postgresDatabase } from "@/lib/postgres.server";
 
 const TABLES = ['AuctionBid','AuctionDeletionAudit','AuctionEvent','AuctionParticipant','AuctionPlayerPool','AuctionPlayerSnapshot','AuctionPurseTransaction','AuctionResult','AuctionRoom','AuctionSetting','ImportHistory','Match','MatchDelivery','MatchPlayerPerformance','PlatformConfig','PlayerMaster','PointsTable','ScoringConfiguration','TeamSquad','TournamentLeaderboardSnapshot','User'];
 const HOST_USERNAME = 'host@123';
@@ -10,23 +11,11 @@ const tableName = (name) => {
   if (!TABLES.includes(name)) throw new Error(`Unknown entity: ${name}`);
   return `entity_${name.toLowerCase()}`;
 };
-const db = () => { if (!env.DB) throw new Error('D1 binding DB is missing. Run npm run db:init or configure Cloudflare D1.'); return env.DB; };
-// Runtime D1 schema bootstrap. CREATE TABLE IF NOT EXISTS is safe to retry and
-// makes deployments resilient when a migration was missed. Names come only
-// from the fixed TABLES allow-list above; never interpolate user input.
+const db = () => postgresDatabase(env);
+// Runtime schema checks are idempotent and all table names come from TABLES.
 let schemaReady;
 async function ensureColumn(D, table, column, definition) {
-  const info = await D.prepare(`PRAGMA table_info(${table})`).all();
-  const found = (info.results || []).some((c) => c.name === column);
-  if (!found) {
-    try {
-      await D.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run();
-    } catch (error) {
-      // Another Worker isolate may have added the same column concurrently.
-      const message = error instanceof Error ? error.message : String(error);
-      if (!/duplicate column name/i.test(message)) throw error;
-    }
-  }
+  await D.prepare(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`).run();
 }
 async function ensureDatabaseSchema(D) {
   if (schemaReady) return schemaReady;
@@ -39,7 +28,7 @@ async function ensureDatabaseSchema(D) {
       role TEXT NOT NULL DEFAULT 'user',
       password_hash TEXT,
       salt TEXT,
-      created_at INTEGER
+      created_at BIGINT
     )`).run();
     await ensureColumn(D, 'users', 'username', 'TEXT');
     await ensureColumn(D, 'users', 'email', 'TEXT');
@@ -47,7 +36,7 @@ async function ensureDatabaseSchema(D) {
     await ensureColumn(D, 'users', 'role', "TEXT NOT NULL DEFAULT 'user'");
     await ensureColumn(D, 'users', 'password_hash', 'TEXT');
     await ensureColumn(D, 'users', 'salt', 'TEXT');
-    await ensureColumn(D, 'users', 'created_at', 'INTEGER');
+    await ensureColumn(D, 'users', 'created_at', 'BIGINT');
     await D.prepare(`UPDATE users SET username=lower(email) WHERE username IS NULL OR trim(username)=''`).run();
     // The immutable bootstrap identity is the sole global super-admin principal.
     // Existing installations are upgraded from the legacy 'host' role in place.
@@ -59,12 +48,12 @@ async function ensureDatabaseSchema(D) {
       id TEXT PRIMARY KEY,
       token_hash TEXT,
       user_id TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
+      expires_at BIGINT NOT NULL
     )`).run();
     await ensureColumn(D, 'sessions', 'id', 'TEXT');
     await ensureColumn(D, 'sessions', 'token_hash', 'TEXT');
     await ensureColumn(D, 'sessions', 'user_id', 'TEXT');
-    await ensureColumn(D, 'sessions', 'expires_at', 'INTEGER');
+    await ensureColumn(D, 'sessions', 'expires_at', 'BIGINT');
     await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS sessions_token_hash_unique_idx ON sessions(token_hash) WHERE token_hash IS NOT NULL`).run();
     await D.prepare(`CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at)`).run();
 
@@ -72,7 +61,7 @@ async function ensureDatabaseSchema(D) {
       const table = tableName(name);
       await D.prepare(`CREATE TABLE IF NOT EXISTS ${table} (
         id TEXT PRIMARY KEY,
-        data TEXT NOT NULL DEFAULT '{}',
+        data JSONB NOT NULL DEFAULT '{}'::jsonb,
         created_date TEXT NOT NULL,
         updated_date TEXT NOT NULL
       )`).run();
@@ -91,7 +80,7 @@ async function ensureEntityTable(D, table) {
     const pending = (async () => {
       await D.prepare(`CREATE TABLE IF NOT EXISTS ${table} (
         id TEXT PRIMARY KEY,
-        data TEXT NOT NULL DEFAULT '{}',
+        data JSONB NOT NULL DEFAULT '{}'::jsonb,
         created_date TEXT NOT NULL,
         updated_date TEXT NOT NULL
       )`).run();
@@ -121,7 +110,7 @@ async function ensureEntityTable(D, table) {
   }
   return entitySchemaReady.get(table);
 }
-const parse = (row) => row ? ({ id: row.id, ...JSON.parse(row.data), created_date: row.created_date, updated_date: row.updated_date }) : null;
+const parse = (row) => row ? ({ id: row.id, ...(typeof row.data === 'string' ? JSON.parse(row.data) : row.data), created_date: row.created_date, updated_date: row.updated_date }) : null;
 const json = (value) => JSON.stringify(value ?? {});
 
 function whereSql(query = {}) {
@@ -132,15 +121,15 @@ function whereSql(query = {}) {
       clauses.push(`(${ors.join(' OR ')})`); continue;
     }
     if (!/^[a-zA-Z_][\w]*$/.test(key)) throw new Error('Invalid filter field');
-    const path = `json_extract(data, '$.${key}')`;
+    const path = `data ->> '${key}'`;
     if (condition && typeof condition === 'object' && !Array.isArray(condition)) {
       for (const [op, value] of Object.entries(condition)) {
         if (op === '$in') { if (!value.length) clauses.push('1=0'); else { clauses.push(`${path} IN (${value.map(() => '?').join(',')})`); values.push(...value); } }
         else if (op === '$ne') { clauses.push(`${path} != ?`); values.push(value); }
-        else if (op === '$gt' || op === '$gte' || op === '$lt' || op === '$lte') { clauses.push(`${path} ${({$gt:'>',$gte:'>=',$lt:'<',$lte:'<='})[op]} ?`); values.push(value); }
+        else if (op === '$gt' || op === '$gte' || op === '$lt' || op === '$lte') { const comparePath = typeof value === 'number' ? `NULLIF(${path}, '')::numeric` : path; clauses.push(`${comparePath} ${({$gt:'>',$gte:'>=',$lt:'<',$lte:'<='})[op]} ?`); values.push(value); }
         else if (op === '$exists') clauses.push(value ? `${path} IS NOT NULL` : `${path} IS NULL`);
       }
-    } else { clauses.push(`${path} = ?`); values.push(condition); }
+    } else { const comparePath = typeof condition === 'number' ? `NULLIF(${path}, '')::numeric` : path; clauses.push(`${comparePath} = ?`); values.push(condition); }
   }
   return { sql: clauses.join(' AND '), values };
 }
@@ -153,11 +142,11 @@ export function entityStore(database = null) {
     api[name] = {
       async create(data) { await ensureEntityTable(D, table); const id = data.id || crypto.randomUUID(); const now = new Date().toISOString(); const payload = { ...data }; delete payload.id; await D.prepare(`INSERT INTO ${table}(id,data,created_date,updated_date) VALUES(?,?,?,?)`).bind(id,json(payload),now,now).run(); return { id, ...payload, created_date: now, updated_date: now }; },
       async get(id) { await ensureEntityTable(D, table); return parse(await D.prepare(`SELECT * FROM ${table} WHERE id=?`).bind(String(id)).first()); },
-      async filter(query = {}, options = {}) { await ensureEntityTable(D, table); const w=whereSql(query); const sort=String(options.sort||'').trim(); let order='created_date DESC'; if(sort){const desc=sort.startsWith('-');const field=sort.replace(/^-/, '');if(!/^[a-zA-Z_][\w]*$/.test(field))throw new Error('Invalid sort field');const column=field==='created_date'||field==='updated_date'?field:`json_extract(data,'$.${field}')`;order=`${column} ${desc?'DESC':'ASC'}`;} const limit=Math.max(1,Math.min(Number(options.limit)||100,10000)); const offset=Math.max(0,Number(options.offset)||0); const sql=`SELECT * FROM ${table} ${w.sql?`WHERE ${w.sql}`:''} ORDER BY ${order} LIMIT ? OFFSET ?`; const result=await D.prepare(sql).bind(...w.values,limit,offset).all(); return { items:(result.results||[]).map(parse), count:(result.results||[]).length }; },
+      async filter(query = {}, options = {}) { await ensureEntityTable(D, table); const w=whereSql(query); const sort=String(options.sort||'').trim(); let order='created_date DESC'; if(sort){const desc=sort.startsWith('-');const field=sort.replace(/^-/, '');if(!/^[a-zA-Z_][\w]*$/.test(field))throw new Error('Invalid sort field');const column=field==='created_date'||field==='updated_date'?field:`data->'${field}'`;order=`${column} ${desc?'DESC':'ASC'}`;} const limit=Math.max(1,Math.min(Number(options.limit)||100,10000)); const offset=Math.max(0,Number(options.offset)||0); const sql=`SELECT * FROM ${table} ${w.sql?`WHERE ${w.sql}`:''} ORDER BY ${order} LIMIT ? OFFSET ?`; const result=await D.prepare(sql).bind(...w.values,limit,offset).all(); return { items:(result.results||[]).map(parse), count:(result.results||[]).length }; },
       async list(options={}) { return (await this.filter({},options)).items; },
       async count(query={}) { await ensureEntityTable(D, table); const w=whereSql(query); const row=await D.prepare(`SELECT COUNT(*) AS n FROM ${table} ${w.sql?`WHERE ${w.sql}`:''}`).bind(...w.values).first(); return row?.n||0; },
       async update(id, patch) { await ensureEntityTable(D, table); const old=await this.get(id); if(!old) throw new Error(`${name} record not found`); const merged={...old,...patch}; delete merged.id; delete merged.created_date; const now=new Date().toISOString(); await D.prepare(`UPDATE ${table} SET data=?,updated_date=? WHERE id=?`).bind(json(merged),now,String(id)).run(); return {id,...merged,created_date:old.created_date,updated_date:now}; },
-      // Atomic compare-and-swap: the version check happens inside the D1 UPDATE.
+      // Atomic compare-and-swap: the version check happens inside the PostgreSQL UPDATE.
       async compareAndSwap(id, field, expectedValue, patch) {
         await ensureEntityTable(D, table);
         if (!/^[a-zA-Z_][\w]*$/.test(field)) throw new Error('Invalid compare-and-swap field');
@@ -224,7 +213,7 @@ export function entityStore(database = null) {
               AND json_extract(data, '$.idempotency_key')=?
           )`)
           .bind(bidId, json(bidPayload), nowIso, nowIso, String(roomId), String(bid.idempotency_key), Number(expectedLotSeq) + 1, String(roomId), String(bid.idempotency_key));
-        // Keep bid-history winner transitions inside the same D1 batch as the
+        // Keep bid-history winner transitions in the same PostgreSQL transaction as the
         // room CAS and new bid insert. Concurrent requests can never mark a newer
         // winning bid as outbid after a later request has already committed.
         const markPreviousOutbid = D.prepare(`UPDATE entity_auctionbid
@@ -255,7 +244,7 @@ export function entityStore(database = null) {
 }
 
 /** Authoritative Global Super Admin check. The caller ID comes from a valid server session;
- * role, username and reserved account email are re-read from D1 and never trusted from UI state. */
+ * role, username and reserved account email are re-read from PostgreSQL and never trusted from UI state. */
 export async function isGlobalSuperAdminAccount(userId) {
   if (!userId) return false;
   await ensureDatabaseSchema(db());
@@ -300,8 +289,7 @@ export async function registerUser(email,password,displayName='') {
         .bind(crypto.randomUUID(),await sha256(token),id,Date.now()+30*24*60*60*1000),
     ]);
   } catch(error) {
-    const message=error instanceof Error ? error.message : String(error);
-    if(/UNIQUE constraint failed:\s*users\.email/i.test(message)) {
+    if(error?.code === '23505' && ['users_email_unique_idx', 'users_username_unique_idx'].includes(error.constraint)) {
       throw new Error('This email is already registered. Sign in with that account instead.');
     }
     throw error;
@@ -365,7 +353,7 @@ export async function publishRoomUpdate(roomCode, payload = {}) {
 }
 
 // Permanently remove one auction (active or completed) and every auction-scoped entity in
-// a single D1 batch. Global PlayerMaster and PlayerTournamentStats are omitted.
+// a single PostgreSQL transaction. Global PlayerMaster and PlayerTournamentStats are omitted.
 export async function permanentlyDeleteCompletedAuction(roomId, audit) {
   const D = db();
   const tables = [

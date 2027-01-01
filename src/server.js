@@ -1,5 +1,6 @@
 import { createStartHandler, defaultStreamHandler } from '@tanstack/react-start/server';
 import { entityStore, getCurrentUser } from './lib/db.server.js';
+import { postgresDatabase } from './lib/postgres.server.js';
 import { settleExpiredRoom } from './lib/server-fns.js';
 
 // TanStack Start's current API expects a handler option. Passing a callback
@@ -58,21 +59,22 @@ export default {
             }
             const user = await getCurrentUser(request);
             if (!user) return json({ ok: false, error: 'Sign in to join this live auction.' }, 401);
-            if (!workerEnv.ROOMS || !workerEnv.DB) return json({ ok: false, error: 'Live auction service is not configured.' }, 503);
+            if (!workerEnv.ROOMS || !workerEnv.HYPERDRIVE) return json({ ok: false, error: 'Live auction service is not configured.' }, 503);
 
             const roomCode = match[1].toUpperCase();
-            const roomRow = await workerEnv.DB.prepare(
+            const database = postgresDatabase(workerEnv);
+            const roomRow = await database.prepare(
                 `SELECT id, data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code')) = ? LIMIT 1`,
             ).bind(roomCode).first();
             if (!roomRow) return json({ ok: false, error: 'Auction room not found.' }, 404);
-            const room = JSON.parse(roomRow.data || '{}');
+            const room = typeof roomRow.data === 'string' ? JSON.parse(roomRow.data || '{}') : roomRow.data || {};
             if (room.status === 'DELETED' || room.deletion_status === 'deleted') {
                 return json({ ok: false, error: 'This auction is no longer available.' }, 410);
             }
 
             const isController = user.role === 'GLOBAL_SUPER_ADMIN'
                 || room.host_user_id === user.id || room.created_by === user.id;
-            const participant = await workerEnv.DB.prepare(
+            const participant = await database.prepare(
                 `SELECT id, data FROM entity_auctionparticipant WHERE json_extract(data, '$.room_id') = ? AND json_extract(data, '$.user_id') = ? LIMIT 1`,
             ).bind(roomRow.id, user.id).first();
             if (room.visibility === 'private' && !isController && !participant) {
@@ -138,11 +140,11 @@ export class RoomRealtimeDurableObject {
         const roomCode = roomMatch?.[1]?.toUpperCase() || '';
         this.state.acceptWebSocket(server);
         server.serializeAttachment({ connectedAt: Date.now() });
-        if (roomCode && this.env.DB) {
+        if (roomCode && this.env.HYPERDRIVE) {
             await this.state.storage.put('roomCode', roomCode);
-            const row = await this.env.DB.prepare(`SELECT data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code'))=? LIMIT 1`).bind(roomCode).first();
+            const row = await postgresDatabase(this.env).prepare(`SELECT data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code'))=? LIMIT 1`).bind(roomCode).first();
             if (row) {
-                const room = JSON.parse(row.data || '{}');
+                const room = typeof row.data === 'string' ? JSON.parse(row.data || '{}') : row.data || {};
                 const rawDeadline = Number(room.lot_ends_at || 0);
                 const deadline = rawDeadline > 0 && rawDeadline < 1_000_000_000_000 ? rawDeadline * 1000 : rawDeadline;
                 if (room.status === 'AUCTION_HELD' && Number(room.hold_ends_at || 0) > Date.now()) {
@@ -164,10 +166,11 @@ export class RoomRealtimeDurableObject {
 
     async alarm() {
         const roomCode = await this.state.storage.get('roomCode');
-        if (!roomCode || !this.env.DB) return;
-        const row = await this.env.DB.prepare(`SELECT id, data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code'))=? LIMIT 1`).bind(roomCode).first();
+        if (!roomCode || !this.env.HYPERDRIVE) return;
+        const database = postgresDatabase(this.env);
+        const row = await database.prepare(`SELECT id, data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code'))=? LIMIT 1`).bind(roomCode).first();
         if (!row) return;
-        const room = JSON.parse(row.data || '{}');
+        const room = typeof row.data === 'string' ? JSON.parse(row.data || '{}') : row.data || {};
         const now = Date.now();
 
         // Legacy rooms may contain epoch seconds. Normalize before comparing
@@ -195,7 +198,7 @@ export class RoomRealtimeDurableObject {
                 lot_seq: Number(room.lot_seq || 0) + 1,
                 auction_version: Number(room.auction_version || 0) + 1,
             };
-            const update = await this.env.DB.prepare(`UPDATE entity_auctionroom SET data=?,updated_date=?
+            const update = await database.prepare(`UPDATE entity_auctionroom SET data=?,updated_date=?
                 WHERE id=? AND json_extract(data, '$.status')='AUCTION_HELD'
                 AND COALESCE(CAST(json_extract(data, '$.hold_ends_at') AS INTEGER),0)=?`)
                 .bind(JSON.stringify(resumed), new Date(now).toISOString(), row.id, holdEndsAt).run();
@@ -225,26 +228,28 @@ export class RoomRealtimeDurableObject {
             return;
         }
         // Settlement is performed server-side by the Durable Object alarm, not
-        // delegated solely to an open browser. D1's lot-sequence CAS makes this
+        // delegated solely to an open browser. PostgreSQL's lot-sequence CAS makes this
         // safe if a connected client also attempts settlement at the same moment.
         let result;
         try {
             result = await settleExpiredRoom(
-                entityStore(this.env.DB).asServiceRole,
+                entityStore(database).asServiceRole,
                 roomCode,
                 'durable-object',
                 'Auctioneer',
                 false,
             );
         } catch (error) {
-            // Retry shortly on transient D1 failures; the persisted deadline still
+            // Retry shortly on transient database failures; the persisted deadline still
             // rejects every late bid while the settlement retry is pending.
             await this.state.storage.setAlarm(Date.now() + 1000);
             return;
         }
 
-        const latestRow = await this.env.DB.prepare(`SELECT data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code'))=? LIMIT 1`).bind(roomCode).first();
-        const latestRoom = latestRow ? JSON.parse(latestRow.data || '{}') : result?.room;
+        const latestRow = await database.prepare(`SELECT data FROM entity_auctionroom WHERE upper(json_extract(data, '$.room_code'))=? LIMIT 1`).bind(roomCode).first();
+        const latestRoom = latestRow
+            ? (typeof latestRow.data === 'string' ? JSON.parse(latestRow.data || '{}') : latestRow.data || {})
+            : result?.room;
         if (latestRoom?.status === 'AUCTION_LIVE' && ['live', 'sealed'].includes(latestRoom.current_lot_status) && Number(latestRoom.lot_ends_at) > Date.now()) {
             await this.state.storage.setAlarm(Number(latestRoom.lot_ends_at));
         } else if (latestRoom?.status === 'AUCTION_LIVE' && ['live', 'sealed'].includes(latestRoom.current_lot_status) && Number(latestRoom.lot_ends_at) > 0) {
