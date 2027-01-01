@@ -15,6 +15,7 @@
     "db:init:d1": "wrangler d1 execute cricket-auction-db --local --file=migrations/0001_initial.sql && wrangler d1 execute cricket-auction-db --local --file=migrations/0002_auction_deletion_audit.sql && wrangler d1 execute cricket-auction-db --local --file=migrations/0003_live_auction_entities.sql && wrangler d1 execute cricket-auction-db --local --file=migrations/0004_scale_indexes.sql && wrangler d1 execute cricket-auction-db --local --file=migrations/0007_dynamic_entity_schema.sql && wrangler d1 execute cricket-auction-db --local --file=migrations/0008_global_super_admin_role.sql",
     "db:init:d1:remote": "wrangler d1 execute cricket-auction-db --remote --file=migrations/0001_initial.sql && wrangler d1 execute cricket-auction-db --remote --file=migrations/0002_auction_deletion_audit.sql && wrangler d1 execute cricket-auction-db --remote --file=migrations/0003_live_auction_entities.sql && wrangler d1 execute cricket-auction-db --remote --file=migrations/0004_scale_indexes.sql && wrangler d1 execute cricket-auction-db --remote --file=migrations/0007_dynamic_entity_schema.sql && wrangler d1 execute cricket-auction-db --remote --file=migrations/0008_global_super_admin_role.sql",
     "db:migrate:d1": "node --env-file-if-exists=.env scripts/migrate-d1-to-postgres.js",
+    "db:reset:super-admin": "node --env-file-if-exists=.env scripts/reset-super-admin.js",
     "deploy": "npm run build && wrangler deploy",
     "load:test": "k6 run scripts/load-test.js",
     "load:test:smoke": "k6 run scripts/load-test-smoke.js"

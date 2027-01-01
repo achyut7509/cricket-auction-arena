@@ -55,6 +55,8 @@ The dedicated Host account is provisioned automatically on first successful logi
 
 The password is hashed into the user record at bootstrap. Migrated users keep their existing hash and must sign in with their existing password; changing the environment secret does not reset an existing account.
 
+To reset the password of an existing `host@123` account, set `DATABASE_URL` to the same PostgreSQL database used by the deployed Worker and set `SUPER_ADMIN_PASSWORD` in your ignored `.env` file. Then run `npm run db:reset:super-admin -- --apply`. This updates only the exact `host@123` user and requires the explicit `--apply` flag.
+
 The Host is sent directly to `/admin/players`. Player database operations are authorized by server-side role checks. Participants have no access to Host player-management server functions.
 
 ## Additional administrator
