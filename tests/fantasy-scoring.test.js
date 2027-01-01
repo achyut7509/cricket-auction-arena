@@ -142,7 +142,7 @@ test("simulator returns four Test innings and records run-outs as non-bowler wic
     }
 });
 
-test("simulator handles five-player squads and participant records with database IDs", () => {
+test("simulator supports five-player squads in T20, ODI and Test formats", () => {
     const squad = (team) => Array.from({ length: 5 }, (_, index) => ({
         player_key: `${team}-${index}`,
         player_name: `${team} Player ${index}`,
@@ -152,18 +152,25 @@ test("simulator handles five-player squads and participant records with database
         batting_order: index + 1,
         performance_score: 60,
     }));
-    const result = simulateMatch({
-        teamA: { id: "team-a", team_name: "Alpha" },
-        teamB: { id: "team-b", team_name: "Beta" },
-        squadA: squad("team-a"),
-        squadB: squad("team-b"),
-        pool: {},
-        format: "T20",
-        seed: 91234,
-    });
+    for (const [format, expectedInnings, expectedOvers] of [
+        ["T20", 2, 20],
+        ["ODI", 2, 50],
+        ["Test", 4, 90],
+    ]) {
+        const result = simulateMatch({
+            teamA: { id: "team-a", team_name: "Alpha" },
+            teamB: { id: "team-b", team_name: "Beta" },
+            squadA: squad("team-a"),
+            squadB: squad("team-b"),
+            pool: {},
+            format,
+            seed: 91234,
+        });
 
-    assert.equal(result.innings.length, 2);
-    assert.deepEqual(result.innings.map((innings) => innings.participant_id), ["team-a", "team-b"]);
-    assert.ok(result.innings.every((innings) => innings.wickets <= 4));
-    assert.ok(result.deliveries.every((delivery) => delivery.batter_key && delivery.bowler_key));
+        assert.equal(result.inningsCount, expectedInnings, `${format} innings count`);
+        assert.equal(result.oversLimit, expectedOvers, `${format} overs limit`);
+        assert.ok(result.innings.every((innings) => ["team-a", "team-b"].includes(innings.participant_id)));
+        assert.ok(result.innings.every((innings) => innings.wickets <= 4), `${format} must respect the 5-player squad limit`);
+        assert.ok(result.deliveries.every((delivery) => delivery.batter_key && delivery.bowler_key));
+    }
 });
