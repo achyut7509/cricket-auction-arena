@@ -40,7 +40,7 @@ export function BidConsole({
         () => getQuickBidCards(currentBid, basePrice, increment, room),
         [currentBid, basePrice, increment],
     );
-    const availableQuickBidCount = quickBidCards.filter((card) => card.amount >= nextMin && card.amount <= maxBid).length;
+    const availableQuickBidCount = quickBidCards.slice(0, 2).filter((card) => card.amount >= nextMin && card.amount <= maxBid).length;
     const customIncrement = room?.flexible_custom_bidding
         ? Number(room?.minimum_custom_bid_increment || increment)
         : increment;
@@ -50,9 +50,10 @@ export function BidConsole({
         : null;
 
     const squadFull = me ? (me.players_count || 0) >= room.squad_size : false;
-    const leading = me && room?.current_high_bidder_id === me.id;
     const isSpectator = me?.is_spectator || me?.participant_role === "spectator";
     const timerStarted = Number(room?.lot_ends_at || 0) > 0;
+    const remainingSeconds = Math.max(0, Math.ceil(remaining / 1000));
+    const countdownDisplay = `${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, "0")}`;
     const holdState = calculateBidderHoldState(room || {});
     const holdsAllowed = holdState.maximum;
     const holdsRemaining = holdState.remaining;
@@ -134,26 +135,32 @@ export function BidConsole({
     }
 
     return (
-        <div className="border-t border-border/60 bg-background/40 px-4 py-3">
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-950 shadow-sm">
+            <div className="px-4 py-4 sm:px-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[11px] uppercase tracking-wider text-muted-foreground">{leading ? "You hold the highest bid" : `Next minimum ${formatInr(nextMin)}`}</p>
-                <p className={cn("flex items-center gap-1 text-sm font-semibold tabular-nums", isLive && lateBidSeconds > 0 && remaining <= lateBidThresholdMs ? "text-destructive animate-pulse" : "text-muted-foreground")}><Timer className="h-4 w-4" /> {room.status === "AUCTION_HELD" ? "On hold" : !timerStarted ? "Waiting for host to start bidding" : isLive ? `${Math.max(0, Math.ceil(remaining / 1000))}s` : "Paused"}</p>
+                <div className="min-w-0">
+                    <p className="truncate text-[11px] text-slate-500">Highest bid · {currentBid > 0 ? room?.current_high_bidder_name || "Leading team" : "No bids yet"}</p>
+                    <p className="num text-3xl font-extrabold tracking-tight">{formatInr(currentBid || basePrice)}</p>
+                </div>
+                <p className={cn("flex items-center gap-1 text-xl font-bold tabular-nums", isLive && lateBidSeconds > 0 && remaining <= lateBidThresholdMs ? "text-rose-600" : "text-slate-900")}>
+                    <Timer className="h-4 w-4" /> {room.status === "AUCTION_HELD" ? "On hold" : !timerStarted ? "Waiting" : isLive ? countdownDisplay : "Paused"}
+                </p>
             </div>
-            <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary" role="progressbar" aria-label="Bid countdown" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(timerProgress)}>
-                <div className={cn("h-full rounded-full transition-[width] duration-300", lateBidSeconds > 0 && remaining <= lateBidThresholdMs ? "bg-destructive" : "bg-primary")} style={{ width: `${timerProgress}%` }} />
+            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-slate-200" role="progressbar" aria-label="Bid countdown" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(timerProgress)}>
+                <div className={cn("h-full rounded-full transition-[width] duration-300", lateBidSeconds > 0 && remaining <= lateBidThresholdMs ? "bg-rose-500" : "bg-blue-600")} style={{ width: `${timerProgress}%` }} />
             </div>
-            <p className="mt-1 text-[9px] text-muted-foreground">
+            <p className="mt-1.5 text-[10px] text-slate-500">
                 {lateBidSeconds > 0
                     ? `Clock counts down from ${timerSeconds}s. Bids with less than ${lateBidSeconds}s left add a ${lateBidSeconds}s buffer.`
                     : `Clock counts down from ${timerSeconds}s with no late-bid extension.`}
             </p>
 
             {Number(room.timer_extension_count || 0) > 0 ? (
-                <p className="mt-1 text-[10.5px] font-medium text-primary">{lateBidSeconds}-second late-bid extensions applied: {room.timer_extension_count}</p>
+                <p className="mt-1 text-[10px] font-medium text-blue-700">{lateBidSeconds}-second late-bid extensions applied: {room.timer_extension_count}</p>
             ) : null}
 
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5" aria-label="Three individual quick bid cards" aria-live="polite">
-                {quickBidCards.map(({ card, amount: value, increment: stepIncrement }) => {
+            <div className="mt-3 grid grid-cols-2 gap-2" aria-label="Quick bid amounts" aria-live="polite">
+                {quickBidCards.slice(0, 2).map(({ card, amount: value, increment: stepIncrement }, index) => {
                     const validNow = value >= nextMin && value <= maxBid;
                     const cannotBid = isSpectator || disabled || !validNow || pendingAmounts.has(value);
                     return (
@@ -163,23 +170,24 @@ export function BidConsole({
                             disabled={cannotBid}
                             onClick={() => submitAmount(value, false, false)}
                             aria-label={`Bid ${formatInr(value)}`}
-                            className="group min-w-0 rounded-xl border border-primary/40 bg-card px-2 py-4 text-center shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:border-primary hover:bg-primary/10 hover:shadow-md active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40"
+                            className={cn(
+                                "group min-w-0 rounded-xl px-2 py-3 text-center text-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40",
+                                index === 0 ? "bg-slate-950 hover:bg-slate-800" : "bg-blue-600 hover:bg-blue-700",
+                            )}
                         >
-                            <span className="mb-1 block text-[9px] font-bold tracking-[0.16em] text-muted-foreground">{card} INCREMENT</span>
-                            <span className="mb-1 block text-[10px] text-muted-foreground">+{formatInr(stepIncrement)}</span>
-                            <span className="block text-xl font-black tabular-nums text-primary sm:text-2xl">{formatInr(value)}</span>
-                            <span className="mt-1 block text-[10px] font-bold tracking-[0.12em] text-foreground">{pendingAmounts.has(value) ? "SUBMITTING…" : "PLACE BID"}</span>
+                            <span className="block text-base font-bold tabular-nums sm:text-lg">{pendingAmounts.has(value) ? "Submitting…" : `Bid ${formatInr(value)}`}</span>
+                            <span className="mt-0.5 block text-[10px] text-white/75">+{formatInr(stepIncrement)} · {card}</span>
                         </button>
                     );
                 })}
             </div>
             {room?.custom_bidding_enabled !== false ? (
-                <div className="mt-3 rounded-xl border border-border/70 bg-card/70 p-3">
+                <div className="mt-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label htmlFor="custom-auction-bid" className="text-xs font-semibold uppercase tracking-wider text-foreground">Custom Bid</label>
-                        <span className="text-[11px] text-muted-foreground">Minimum valid: {formatInr(customMinimum)}</span>
+                        <label htmlFor="custom-auction-bid" className="text-xs font-semibold text-slate-700">Custom bid</label>
+                        <span className="text-[10px] text-slate-500">Min {formatInr(customMinimum)}</span>
                     </div>
-                    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                    <div className="mt-1.5 flex flex-row gap-2">
                         <Input
                             id="custom-auction-bid"
                             type="number"
@@ -190,35 +198,32 @@ export function BidConsole({
                             onChange={(event) => { setCustomAmount(event.target.value); setCustomError(""); }}
                             placeholder={`Enter ${formatInr(customMinimum)} or more`}
                             disabled={disabled || !!busy || pendingAmounts.size > 0}
-                            className="h-11 min-w-0 flex-1 font-mono text-base"
+                            className="h-11 min-w-0 flex-1 border-slate-300 bg-slate-50 font-mono text-base text-slate-900 placeholder:text-slate-500"
                             aria-describedby="custom-bid-help custom-bid-error"
                         />
                         <Button
                             type="button"
-                            className="h-11 sm:min-w-36"
+                            className="h-11 min-w-24 bg-slate-200 text-slate-800 hover:bg-slate-300"
                             disabled={disabled || !!busy || pendingAmounts.size > 0 || !customAmount.trim()}
                             onClick={submitCustomBid}
                         >
-                            {pendingAmounts.has(Number(customAmount)) ? <Loader2 className="h-4 w-4 animate-spin" /> : "Submit Custom Bid"}
+                            {pendingAmounts.has(Number(customAmount)) ? <Loader2 className="h-4 w-4 animate-spin" /> : "Bid"}
                         </Button>
                     </div>
-                    <p id="custom-bid-help" className="mt-1.5 text-[10.5px] text-muted-foreground">You may jump multiple increments. Amounts must follow the configured {room?.bid_increment_mode === "fixed" ? "fixed" : "multiplier"} increment rules.</p>
-                    {customError ? <p id="custom-bid-error" role="alert" className="mt-1.5 text-[11px] text-destructive">{customError}</p> : null}
-                    {!customError && customValidation && !customValidation.valid ? <p className="mt-1.5 text-[11px] text-destructive">Invalid amount. Minimum valid bid is {formatInr(customValidation.minimum)}; follow the configured increment of {formatInr(customIncrement)}.</p> : null}
-                    {!customError && customValidation?.valid ? <p className="mt-1.5 text-[11px] text-primary">Valid custom bid amount.</p> : null}
+                    <p id="custom-bid-help" className="sr-only">Amounts must follow the configured bid increment rules.</p>
+                    {customError ? <p id="custom-bid-error" role="alert" className="mt-1.5 text-[11px] text-rose-600">{customError}</p> : null}
+                    {!customError && customValidation && !customValidation.valid ? <p className="mt-1.5 text-[11px] text-rose-600">Invalid amount. Minimum valid bid is {formatInr(customValidation.minimum)}.</p> : null}
                 </div>
             ) : null}
-            {isSpectator ? <p className="mt-2 text-[10.5px] text-muted-foreground">Spectator view — bid cards update after each accepted bid.</p> : null}
-            {!availableQuickBidCount && !isSpectator ? <p className="mt-2 text-[11px] text-muted-foreground">No quick-bid amount is within your remaining purse.</p> : null}
-            <p className="mt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Configured increment: {formatInr(increment)} · amounts refresh after server acceptance</p>
+            {!availableQuickBidCount && !isSpectator ? <p className="mt-2 text-[11px] text-rose-600">No quick bid fits your remaining purse.</p> : null}
+            </div>
 
             {!isSpectator && holdsAllowed > 0 ? (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3 py-2">
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> {holdActive ? `Hold active by ${room.active_hold_by || "a bidder"}` : `${holdsRemaining} of ${holdsAllowed} shared holds remaining for this player`} · {holdState.durationSeconds}s each</div>
-                    <Button size="sm" variant="outline" disabled={disabled || holdActive || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>{holdActive ? "Hold active" : holdsRemaining <= 0 ? "No holds left" : "Request hold"}</Button>
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-2 text-[10px] text-slate-500">
+                    <span className="flex items-center gap-1"><Clock3 className="h-3 w-3" />{holdActive ? `Hold by ${room.active_hold_by || "a bidder"}` : `${holdsRemaining} holds left`}</span>
+                    <Button size="sm" variant="outline" className="h-7 border-slate-300 px-2 text-[10px] text-slate-700" disabled={disabled || holdActive || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>{holdActive ? "On hold" : "Request hold"}</Button>
                 </div>
             ) : null}
-
             {squadFull ? <p className="mt-2 text-[11px] text-accent">Squad full — {room.max_squad_size || room.squad_size} players bought.</p> : null}
             {!squadFull && nextMin > maxBid ? <p className="mt-2 text-[11px] text-destructive">Not enough purse left to bid and still fill your squad.</p> : null}
             {!me ? <p className="mt-2 text-[11px] text-muted-foreground">Join the room to bid.</p> : null}

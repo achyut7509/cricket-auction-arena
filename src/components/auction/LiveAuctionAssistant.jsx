@@ -223,7 +223,7 @@ export function LiveAuctionAssistant({ room, participants = [], analyticsData, p
                 <section
                     role="dialog"
                     aria-label="Live auction intelligence"
-                    className="mb-3 flex max-h-[min(78vh,720px)] w-[min(370px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-primary/30 bg-[hsl(222_40%_8%/0.98)] shadow-[0_24px_80px_hsl(222_70%_2%/0.7)] backdrop-blur-xl"
+                    className="mb-3 flex max-h-[min(65vh,560px)] w-[min(330px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-primary/30 bg-[hsl(222_40%_8%/0.98)] shadow-[0_24px_80px_hsl(222_70%_2%/0.7)] backdrop-blur-xl"
                 >
                     <header className="flex items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
                         <div className="min-w-0">
@@ -249,16 +249,14 @@ export function LiveAuctionAssistant({ room, participants = [], analyticsData, p
                                         : ownTeam ? "Analysis will update on the next player." : "Join as a bidder for team-specific guidance."}
                                 </p>
                                 {ownTeam && isOpenLot ? (
-                                    <div className="mt-2 grid grid-cols-2 gap-2">
-                                        <Metric label="Current bid" value={money(currentBid || basePrice)} />
-                                        <Metric label="Next minimum" value={money(nextMinimum)} />
-                                        <Metric label="Legal max" value={money(cap)} />
-                                        <Metric label="Data confidence" value={dataLimited ? "Limited" : currentScore.evidence >= 5 ? "Higher" : "Moderate"} />
-                                        <Metric label="Risk" value={!enoughSlots || overCeiling ? "High" : dataLimited || sameRoleAvailable.length <= 2 ? "Moderate" : "Low"} />
+                                    <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[9px] text-muted-foreground">
+                                        <span>Current {money(currentBid || basePrice)}</span>
+                                        <span>Legal max {money(cap)}</span>
+                                        <span>Risk: {!enoughSlots || overCeiling ? "High" : dataLimited || sameRoleAvailable.length <= 2 ? "Moderate" : "Low"}</span>
                                     </div>
                                 ) : null}
                                 <ul className="mt-2 space-y-1">
-                                    {reasons.slice(0, 3).map((reason) => <li key={reason} className="text-[9px] leading-relaxed text-muted-foreground">• {reason}</li>)}
+                                    {reasons.slice(0, 2).map((reason) => <li key={reason} className="text-[9px] leading-relaxed text-muted-foreground">• {reason}</li>)}
                                     {dataLimited && isOpenLot ? <li className="text-[9px] leading-relaxed text-amber-200">Statistical evidence is insufficient for a reliable value estimate.</li> : null}
                                 </ul>
                                 {alternative && isOpenLot ? <p className="mt-2 text-[9px] text-muted-foreground">Alternative: <span className="font-semibold text-foreground">{playerName(alternative)}</span> · base {money(alternative.base_price)}</p> : null}

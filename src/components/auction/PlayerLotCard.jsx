@@ -1,13 +1,17 @@
 import { ChevronDown, Gavel, ShieldCheck } from "lucide-react";
-import { TierBadge, RoleTag } from "@/components/common/Badges";
 import { cn } from "@/lib/utils";
 import { getPlayerDetailAttributes, getPlayerStatistics } from "@/lib/player-attributes";
 
 export function recordLabel(player) {
-    return player ? "Auction player data" : "";
+    if (!player) return "";
+    const tournament = player.tournament || player.tournament_name;
+    return [
+        player.matches != null ? `${player.matches} matches` : "",
+        tournament ? `at ${tournament}` : "",
+    ].filter(Boolean).join(" ");
 }
 
-export function PlayerLotCard({ player, compact = false, children }) {
+export function PlayerLotCard({ player, compact = false }) {
     if (!player) {
         return (
             <div className="grid h-full min-h-[300px] place-items-center rounded-xl border border-dashed border-border/70 bg-card/30 p-6 text-center">
@@ -21,6 +25,15 @@ export function PlayerLotCard({ player, compact = false, children }) {
     }
 
     const stats = getPlayerStatistics(player);
+    const statPriority = ["Runs", "Strike rate", "Wickets", "Batting average", "Economy", "Matches", "Highest score"];
+    const compactStats = [...stats]
+        .sort((a, b) => {
+            const aIndex = statPriority.indexOf(a.label);
+            const bIndex = statPriority.indexOf(b.label);
+            return (aIndex < 0 ? statPriority.length : aIndex) - (bIndex < 0 ? statPriority.length : bIndex);
+        })
+        .slice(0, 3);
+    const additionalStats = stats.filter((stat) => !compactStats.includes(stat));
     const details = getPlayerDetailAttributes(player);
     const importedImage = Object.entries(player.custom_attributes || {}).find(([name, value]) =>
         /image|photo|avatar|profile picture/i.test(name) && /^(https?:\/\/|\/(?!\/))/.test(String(value || "")),
@@ -28,79 +41,84 @@ export function PlayerLotCard({ player, compact = false, children }) {
     const image = player.photo_url || player.image_url || player.image || importedImage;
     const previousTeam = player.previous_team || player.previous_franchise || "";
     const role = player.playing_role || player.role || "Player";
+    const categoryAttribute = Object.entries(player.custom_attributes || {}).find(([name, value]) =>
+        /player category|auction category|category/i.test(name) && value != null && value !== "",
+    )?.[1];
+    const category = player.player_category || player.category || categoryAttribute || player.price_tier || "Auction player";
     const isWicketkeeper = /keeper|wicket/i.test(role);
 
     return (
-        <div className={cn("overflow-hidden rounded-xl border border-border/80 bg-gradient-to-b from-secondary/40 to-card", compact && "text-sm")}>
-            <div className="relative flex items-start gap-4 p-4 sm:p-5">
-                <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-secondary/80 font-display text-xl font-semibold ring-1 ring-primary/30 sm:h-20 sm:w-20">
-                    {image
-                        ? <img src={image} alt="" className="h-full w-full object-cover" />
-                        : (player.full_name || "?").split(" ").map((p) => p[0]).slice(0, 2).join("")}
-                </div>
-                <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-display text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{player.full_name}</h3>
-                        {player.price_tier || player.performance_score != null
-                            ? <TierBadge tier={player.price_tier} score={Math.round(player.performance_score || 0)} />
-                            : null}
-                    </div>
-                    <p className="mt-0.5 text-[12px] text-muted-foreground">
-                        {[player.nationality, role].filter(Boolean).join(" · ")}
-                    </p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        {player.batting_style ? <RoleTag role={player.batting_style} /> : null}
-                        {player.bowling_style ? <RoleTag role={player.bowling_style} /> : null}
-                        {isWicketkeeper ? <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-400/10 px-2 py-0.5 text-[10px] text-sky-200"><ShieldCheck className="h-3 w-3" /> Wicketkeeper</span> : null}
-                        {player.data_quality && player.data_quality !== "complete" ? (
-                            <span className="rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-accent">
-                                {player.data_quality} data
+        <div className="rounded-2xl bg-slate-100 p-3 sm:p-5">
+            <article className={cn(
+                "relative mx-auto flex min-h-[310px] max-w-[430px] flex-col overflow-hidden rounded-[22px] border border-fuchsia-400/80 bg-gradient-to-br from-[#2b1533] via-[#1b1124] to-[#0b0c14] p-5 text-white shadow-[0_20px_55px_rgba(26,12,40,0.28)] sm:min-h-[340px] sm:p-6",
+                compact && "text-sm",
+            )}>
+                <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-fuchsia-500/10 blur-3xl" />
+                <div className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-blue-500/10 blur-3xl" />
+                <div className="relative flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                        {image ? (
+                            <img src={image} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover ring-1 ring-white/20" />
+                        ) : (
+                            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/10 text-xs font-bold tracking-widest text-fuchsia-100">
+                                {(player.price_tier || "PLAYER").slice(0, 8).toUpperCase()}
                             </span>
-                        ) : null}
-                    </div>
-                </div>
-            </div>
-
-            {stats.length ? (
-                <div className="grid grid-cols-2 gap-2 border-y border-border/60 bg-background/20 p-3 sm:grid-cols-4">
-                    {stats.slice(0, 8).map(({ label, value }) => (
-                        <div key={label} className="min-w-0 rounded-lg border border-primary/20 bg-primary/[0.07] px-2.5 py-2">
-                            <p className="truncate text-[9px] font-semibold uppercase tracking-wider text-primary/80">{label}</p>
-                            <p className="num mt-1 truncate text-base font-bold tracking-tight">{value}</p>
+                        )}
+                        <div className="min-w-0">
+                            <p className="truncate text-[10px] font-semibold uppercase tracking-[0.18em] text-fuchsia-200">{category}</p>
                         </div>
-                    ))}
+                    </div>
+                    {isWicketkeeper ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[9px] font-semibold uppercase tracking-wide text-white">
+                            <ShieldCheck className="h-3 w-3" /> Keeper
+                        </span>
+                    ) : null}
                 </div>
-            ) : null}
 
-            {previousTeam ? (
-                <div className="flex items-center justify-between gap-3 border-b border-border/60 bg-background/20 px-4 py-2 text-[11px]">
-                    <span className="uppercase tracking-wider text-muted-foreground">Previous team</span>
-                    <span className="truncate font-medium">{previousTeam}</span>
-                </div>
-            ) : null}
+                <h3 className="relative mt-5 font-display text-2xl font-bold leading-tight tracking-tight sm:text-3xl">{player.full_name}</h3>
+                <p className="relative mt-1 min-h-4 text-[11px] text-white/60">
+                    {[player.nationality, role].filter(Boolean).join(" · ") || "Player details"}
+                </p>
 
-            {details.length ? (
-                <details className="group border-b border-border/60 bg-background/15">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        More player details <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
-                    </summary>
-                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 px-4 pb-3 sm:grid-cols-3">
-                        {details.map(([label, value], index) => (
-                            <div key={`${label}-${index}`} className="min-w-0">
-                                <dt className="truncate text-[9px] uppercase tracking-wider text-muted-foreground">{label}</dt>
-                                <dd className="truncate text-[11px] font-medium">{String(value)}</dd>
+                {compactStats.length ? (
+                    <div className="relative mt-5 grid grid-cols-3 gap-2">
+                        {compactStats.map(({ label, value }) => (
+                            <div key={label} className="min-w-0 rounded-lg bg-white/[0.08] px-2 py-2.5 text-center">
+                                <p className="truncate text-[9px] font-semibold uppercase tracking-wide text-white/55">{label}</p>
+                                <p className="num mt-1 truncate text-lg font-bold tracking-tight">{value}</p>
                             </div>
                         ))}
-                    </dl>
-                </details>
-            ) : null}
+                    </div>
+                ) : null}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[10px] text-muted-foreground">
-                <span>{recordLabel(player)}{player.tournament || player.tournament_name ? ` · ${player.tournament || player.tournament_name}` : ""}</span>
-                {player.base_price != null ? <span className="num font-semibold">Base {player.base_price}</span> : null}
-            </div>
+                {recordLabel(player) ? <p className="relative mt-2 text-center text-[10px] text-white/55">{recordLabel(player)}</p> : null}
 
-            {children}
+                {previousTeam ? (
+                    <div className="relative mt-auto flex items-center gap-2 rounded-lg border border-rose-300/30 bg-rose-500/10 px-3 py-2.5">
+                        <span className="h-7 w-1 shrink-0 rounded-full bg-rose-400" />
+                        <div className="min-w-0">
+                            <p className="truncate text-[11px] font-semibold">{previousTeam}</p>
+                            <p className="text-[9px] text-white/55">Previous team</p>
+                        </div>
+                    </div>
+                ) : null}
+
+                {additionalStats.length || details.length ? (
+                    <details className="group relative mt-2">
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-white/60">
+                            More player details <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+                        </summary>
+                        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1 sm:grid-cols-3">
+                            {[...additionalStats.map(({ label, value }) => [label, value]), ...details].map(([label, value], index) => (
+                                <div key={`${label}-${index}`} className="min-w-0">
+                                    <dt className="truncate text-[8px] uppercase tracking-wide text-white/45">{label}</dt>
+                                    <dd className="truncate text-[10px] font-medium text-white/90">{String(value)}</dd>
+                                </div>
+                            ))}
+                        </dl>
+                    </details>
+                ) : null}
+            </article>
         </div>
     );
 }
