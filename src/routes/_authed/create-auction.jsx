@@ -360,16 +360,19 @@ function CreateAuctionPage() {
                                 <p className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-primary">Bidder hold settings</p>
                                 <div className="grid gap-3 sm:grid-cols-3">
                                     <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
-                                        <input type="checkbox" checked={form.bidderHoldEnabled} onChange={(e) => set({ bidderHoldEnabled: e.target.checked })} className="h-4 w-4 accent-[hsl(var(--primary))]" /> Enable bidder hold
+                                        <input type="checkbox" checked={form.bidderHoldEnabled} onChange={(e) => set({
+                                            bidderHoldEnabled: e.target.checked,
+                                            ...(e.target.checked && Number(form.maxHoldsPerPlayer) < 1 ? { maxHoldsPerPlayer: 1 } : {}),
+                                        })} className="h-4 w-4 accent-[hsl(var(--primary))]" /> Enable bidder hold
                                     </label>
                                     <Field label="Maximum holds per player">
-                                        <Input type="number" min={0} max={10} disabled={!form.bidderHoldEnabled} value={form.maxHoldsPerPlayer} onChange={(e) => set({ maxHoldsPerPlayer: e.target.value })} />
+                                        <Input type="number" min={form.bidderHoldEnabled ? 1 : 0} max={10} disabled={!form.bidderHoldEnabled} value={form.maxHoldsPerPlayer} onChange={(e) => set({ maxHoldsPerPlayer: e.target.value })} />
                                     </Field>
                                     <Field label="Hold duration (seconds)">
                                         <Input type="number" min={5} max={180} disabled={!form.bidderHoldEnabled} value={form.holdDurationSeconds} onChange={(e) => set({ holdDurationSeconds: e.target.value })} />
                                     </Field>
                                 </div>
-                                <p className="mt-2 text-[10.5px] text-muted-foreground">The hold allowance is shared by all bidders and resets for each newly nominated player. Current bid time is preserved.</p>
+                                <p className="mt-2 text-[10.5px] text-muted-foreground">Each hold pauses bidding for the configured seconds. The hold allowance is shared by all bidders and resets for each newly nominated player; bidding resumes with the preserved time.</p>
                             </div>
                             <div className="flex items-end">
                                 <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted-foreground">

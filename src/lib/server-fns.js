@@ -11,7 +11,7 @@ const publishRoomUpdate = async (...args) => (await dbServer()).publishRoomUpdat
 const permanentlyDeleteCompletedAuction = async (...args) => (await dbServer()).permanentlyDeleteCompletedAuction(...args);
 const countRegisteredUsers = async (...args) => (await dbServer()).countRegisteredUsers(...args);
 const isGlobalSuperAdminAccount = async (...args) => (await dbServer()).isGlobalSuperAdminAccount(...args);
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, canDeleteAuction, canForceEndAuction, canEndAuction, summarizeSquadCompletion } from "@/lib/auction-calculations";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, createBidderHoldPatch, canDeleteAuction, canForceEndAuction, canEndAuction, summarizeSquadCompletion } from "@/lib/auction-calculations";
 import {
     BIDDER_RATING_CALCULATION_VERSION,
     DEFAULT_BIDDER_SCORING_WEIGHTS,
@@ -377,6 +377,14 @@ export const createRoom = createServerFn({ method: "POST" })
             leadership: z.number().int().min(0).max(100),
             consistency: z.number().int().min(0).max(100),
         }).optional(),
+    }).superRefine((data, context) => {
+        if (data.bidderHoldEnabled && data.maxHoldsPerPlayer < 1) {
+            context.addIssue({
+                code: "custom",
+                path: ["maxHoldsPerPlayer"],
+                message: "Set at least one hold per player or disable bidder holds.",
+            });
+        }
     }))
     .handler(async ({ data, context }) => {
         const db = context.getDB().asServiceRole;
@@ -1510,23 +1518,20 @@ export const requestBidderHold = createServerFn({ method: "POST" })
         if (!me || me.is_spectator || me.participant_role === "spectator") return { ok: false, error: "Only an auction bidder can place a hold." };
         if (room.bidder_hold_enabled === false || Number(room.bidder_hold_count || 0) <= 0) return { ok: false, error: "Bidder holds are disabled for this auction." };
         if (me.bidder_held && Number(me.bidder_held_until || 0) > Date.now()) return { ok: false, error: "Your bidding access is currently held by the Host." };
+        const now = Date.now();
+        if (Number(room.hold_ends_at || 0) > now) return { ok: false, error: `A hold is already active by ${room.active_hold_by || "another bidder"}.` };
         if (room.status !== "AUCTION_LIVE" || !["live", "sealed"].includes(room.current_lot_status)) {
             return { ok: false, error: "A hold is available only while a player is actively being auctioned." };
         }
-        if (Number(room.hold_ends_at || 0) > Date.now()) return { ok: false, error: `A hold is already active by ${room.active_hold_by || "another bidder"}.` };
         const holdState = calculateBidderHoldState(room);
         const allowed = holdState.maximum;
         const used = holdState.used;
         if (holdState.remaining <= 0) return { ok: false, error: "No holds remaining for this player." };
         const seconds = holdState.durationSeconds;
-        const remaining = Math.max(0, Number(room.lot_ends_at || 0) - Date.now());
+        const holdPatch = createBidderHoldPatch(room, now, me.team_name || me.display_name || "Bidder");
+        const remaining = holdPatch.paused_remaining;
         if (remaining <= 0) return { ok: false, error: "The player timer has expired. Let the lot settle before using a hold." };
-        const held = await casRoom(db, room, {
-            paused_remaining: remaining,
-            hold_ends_at: Date.now() + seconds * 1000,
-            active_hold_by: me.team_name || me.display_name || "Bidder",
-            current_lot_holds_used: used + 1,
-        });
+        const held = await casRoom(db, room, holdPatch);
         if (!held) return { ok: false, error: "The auction changed or another bidder placed a hold first. Refresh and try again." };
         await logEvent(db, room.id, "bidder_hold_started", `${me.team_name || me.display_name} placed hold ${used + 1} of ${allowed} for ${seconds} seconds`, me.team_name || me.display_name);
         const latest = await db.entities.AuctionRoom.get(room.id);

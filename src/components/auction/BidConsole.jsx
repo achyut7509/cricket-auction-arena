@@ -76,6 +76,7 @@ export function BidConsole({
     const holdState = calculateBidderHoldState(room || {});
     const holdsAllowed = holdState.maximum;
     const holdsRemaining = holdState.remaining;
+    const holdsDescription = `${holdsRemaining} of ${holdsAllowed} holds left · ${holdState.durationSeconds}s each`;
     // Resolve hold state before deriving whether bidding is closed. Reading this
     // const earlier triggers a temporal-dead-zone runtime error in production.
     const holdActive = holdState.active || Number(room?.hold_ends_at || 0) > Date.now();
@@ -146,9 +147,9 @@ export function BidConsole({
                 )}
                 </div>
                 <PurseSummary summary={purseSummary} />
-                {!isSpectator && holdsAllowed > 0 ? (
+                {me && !isSpectator && holdsAllowed > 0 ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-background/30 px-4 py-2">
-                        <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" />{holdActive ? `Hold by ${room.active_hold_by || "a bidder"}` : `${holdsRemaining} holds left`} · {room.bidder_hold_seconds || 15}s each</div>
+                        <div className="flex items-center gap-2 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" />{holdActive ? `Hold by ${room.active_hold_by || "a bidder"} · ` : ""}{holdsDescription}</div>
                         <Button size="sm" variant="outline" disabled={disabled || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>{holdActive ? "On hold" : "Request hold"}</Button>
                     </div>
                 ) : null}
@@ -243,9 +244,9 @@ export function BidConsole({
             </div>
 
             <PurseSummary summary={purseSummary} />
-            {!isSpectator && holdsAllowed > 0 ? (
+            {me && !isSpectator && holdsAllowed > 0 ? (
                 <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-background/30 px-4 py-2 text-[10px] text-muted-foreground">
-                    <span className="flex items-center gap-1"><Clock3 className="h-3 w-3" />{holdActive ? `Hold by ${room.active_hold_by || "a bidder"}` : `${holdsRemaining} holds left`}</span>
+                    <span className="flex items-center gap-1"><Clock3 className="h-3 w-3" />{holdActive ? `Hold by ${room.active_hold_by || "a bidder"} · ` : ""}{holdsDescription}</span>
                     <Button size="sm" variant="outline" className="h-7 px-2 text-[10px]" disabled={disabled || holdActive || !!busy || localBusy || holdsRemaining <= 0 || !onUseHold} onClick={onUseHold}>{holdActive ? "On hold" : "Request hold"}</Button>
                 </div>
             ) : null}

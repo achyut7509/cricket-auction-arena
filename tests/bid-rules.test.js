@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, getRoomBidIncrement, getRoomBidValidation } from "../src/lib/bid-rules.js";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, calculateBidStrategy } from "../src/lib/auction-calculations.js";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, createBidderHoldPatch, calculateBidStrategy } from "../src/lib/auction-calculations.js";
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
@@ -268,6 +269,52 @@ test("bidder hold state disables holds and recognises an active server hold", ()
     assert.equal(active.remaining, 0);
     assert.equal(active.active, true);
     assert.equal(active.holdEndsAt, 123456);
+});
+
+test("bidder holds pause the live lot, preserve its remaining time, and consume the shared allowance", () => {
+    const now = 1_800_000_000_000;
+    const room = {
+        bidder_hold_enabled: true,
+        bidder_hold_count: 2,
+        bidder_hold_seconds: 30,
+        current_lot_holds_used: 1,
+        lot_ends_at: now + 4200,
+    };
+    const holdPatch = createBidderHoldPatch(room, now, "Team B");
+    assert.deepEqual(holdPatch, {
+        status: "AUCTION_HELD",
+        lot_ends_at: now + 4200,
+        paused_remaining: 4200,
+        hold_ends_at: now + 30_000,
+        active_hold_by: "Team B",
+        current_lot_holds_used: 2,
+        timer_state: "paused",
+    });
+    assert.equal(calculateBidderHoldState({ ...room, ...holdPatch }).remaining, 0);
+    assert.equal(now + 30_000 + holdPatch.paused_remaining, now + 34_200);
+    assert.equal(calculateBidderHoldState({ ...room, current_lot_holds_used: 0 }).remaining, 2);
+});
+
+test("bidder hold patches normalize legacy lot deadlines before freezing the timer", () => {
+    const now = 1_800_000_000_000;
+    const patch = createBidderHoldPatch({
+        bidder_hold_enabled: true,
+        bidder_hold_count: 1,
+        bidder_hold_seconds: 5,
+        lot_ends_at: (now + 2000) / 1000,
+    }, now, "Team A");
+    assert.equal(patch.lot_ends_at, now + 2000);
+    assert.equal(patch.paused_remaining, 2000);
+    assert.equal(patch.hold_ends_at, now + 5000);
+});
+
+test("bidder hold requests persist their shared pause state atomically", async () => {
+    const source = await readFile(new URL("../src/lib/server-fns.js", import.meta.url), "utf8");
+    const start = source.indexOf("export const requestBidderHold = createServerFn");
+    const end = source.indexOf("export const startUnsoldRound = createServerFn", start);
+    const handler = source.slice(start, end);
+    assert.match(handler, /createBidderHoldPatch\(room, now/);
+    assert.match(handler, /casRoom\(db, room, holdPatch\)/);
 });
 
 

@@ -1,4 +1,6 @@
 /** Shared auction arithmetic used by the create form, dashboard and Worker. */
+import { normalizeEpochMilliseconds } from "./bid-rules.js";
+
 export function calculatePoolRequirement({ maxBidders, squadSize, reservePlayers, eligiblePlayers = 0 }) {
     const bidders = Math.max(0, Number(maxBidders) || 0);
     const slots = Math.max(0, Number(squadSize) || 0);
@@ -79,6 +81,20 @@ export function calculateBidderHoldState(room = {}) {
         active: room.status === "AUCTION_HELD" && holdEndsAt > 0,
         holdEndsAt,
         durationSeconds: Math.max(5, Number(room.bidder_hold_seconds) || 30),
+    };
+}
+
+export function createBidderHoldPatch(room, now, heldBy) {
+    const holdState = calculateBidderHoldState(room);
+    const lotEndsAt = normalizeEpochMilliseconds(room.lot_ends_at);
+    return {
+        status: "AUCTION_HELD",
+        lot_ends_at: lotEndsAt,
+        paused_remaining: Math.max(0, lotEndsAt - now),
+        hold_ends_at: now + holdState.durationSeconds * 1000,
+        active_hold_by: heldBy,
+        current_lot_holds_used: holdState.used + 1,
+        timer_state: "paused",
     };
 }
 
