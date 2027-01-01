@@ -1,6 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Client } from "pg";
 
 const databases = new Map();
+const requestContext = new AsyncLocalStorage();
+
+function createClient(connectionString) {
+  return new Client({ connectionString, connectionTimeoutMillis: 10_000 });
+}
 
 function replaceQuestionMarks(sql) {
   let index = 0;
@@ -76,9 +82,41 @@ class PostgresDatabase {
     return new BoundStatement(this, sql);
   }
 
+  async withRequest(callback) {
+    const context = { database: this, client: null, clientPromise: null };
+    return requestContext.run(context, async () => {
+      try {
+        return await callback();
+      } finally {
+        if (context.client) {
+          const client = context.client;
+          context.client = null;
+          await client.end();
+        }
+      }
+    });
+  }
+
+  async requestClient(context) {
+    if (context.client) return context.client;
+    if (!context.clientPromise) {
+      context.clientPromise = (async () => {
+        const client = createClient(this.connectionString);
+        await client.connect();
+        context.client = client;
+        return client;
+      })();
+    }
+    return context.clientPromise;
+  }
+
   async query(sql, values, activeClient) {
     if (activeClient) return activeClient.query(sql, values);
-    const client = new Client({ connectionString: this.connectionString, connectionTimeoutMillis: 10_000 });
+    const context = requestContext.getStore();
+    if (context?.database === this) {
+      return (await this.requestClient(context)).query(sql, values);
+    }
+    const client = createClient(this.connectionString);
     await client.connect();
     try {
       return await client.query(sql, values);
@@ -88,9 +126,11 @@ class PostgresDatabase {
   }
 
   async batch(statements) {
-    const client = new Client({ connectionString: this.connectionString, connectionTimeoutMillis: 10_000 });
+    const context = requestContext.getStore();
+    const ownsClient = context?.database !== this;
+    const client = ownsClient ? createClient(this.connectionString) : await this.requestClient(context);
     try {
-      await client.connect();
+      if (ownsClient) await client.connect();
       await client.query("BEGIN");
       const results = [];
       for (const statement of statements) {
@@ -106,7 +146,7 @@ class PostgresDatabase {
       }
       throw error;
     } finally {
-      await client.end();
+      if (ownsClient) await client.end();
     }
   }
 }
@@ -123,4 +163,8 @@ export function postgresDatabase(workerEnv) {
     databases.set(connectionString, database);
   }
   return database;
+}
+
+export function withPostgresRequest(workerEnv, callback) {
+  return postgresDatabase(workerEnv).withRequest(callback);
 }

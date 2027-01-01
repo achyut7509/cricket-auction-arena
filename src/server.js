@@ -1,6 +1,6 @@
 import { createStartHandler, defaultStreamHandler } from '@tanstack/react-start/server';
 import { entityStore, getCurrentUser } from './lib/db.server.js';
-import { postgresDatabase } from './lib/postgres.server.js';
+import { postgresDatabase, withPostgresRequest } from './lib/postgres.server.js';
 import { settleExpiredRoom } from './lib/server-fns.js';
 
 // TanStack Start's current API expects a handler option. Passing a callback
@@ -35,6 +35,7 @@ function realtimeRoomState(room) {
 
 export default {
     async fetch(request, workerEnv, ctx) {
+        const run = async () => {
         const url = new URL(request.url);
         if (url.pathname === '/api/version') {
             return json({
@@ -87,6 +88,8 @@ export default {
             return stub.fetch(request);
         }
         return handler(request);
+        };
+        return workerEnv.HYPERDRIVE ? withPostgresRequest(workerEnv, run) : run();
     },
 };
 
@@ -102,6 +105,7 @@ export class RoomRealtimeDurableObject {
     }
 
     async fetch(request) {
+        const run = async () => {
         const url = new URL(request.url);
         if (url.pathname === '/broadcast' && request.method === 'POST') {
             const payload = await request.json();
@@ -162,9 +166,13 @@ export class RoomRealtimeDurableObject {
         }
         server.send(JSON.stringify({ type: 'connected', serverNow: Date.now() }));
         return new Response(null, { status: 101, webSocket: client });
+        };
+        return this.env.HYPERDRIVE ? withPostgresRequest(this.env, run) : run();
     }
 
     async alarm() {
+        if (!this.env.HYPERDRIVE) return;
+        return withPostgresRequest(this.env, async () => {
         const roomCode = await this.state.storage.get('roomCode');
         if (!roomCode || !this.env.HYPERDRIVE) return;
         const database = postgresDatabase(this.env);
@@ -268,6 +276,7 @@ export class RoomRealtimeDurableObject {
         for (const socket of this.state.getWebSockets()) {
             try { socket.send(event); } catch { try { socket.close(1011, 'Lot settlement notification failed'); } catch { /* closed */ } }
         }
+        });
     }
 
     async webSocketMessage(socket, message) {
