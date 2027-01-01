@@ -337,7 +337,7 @@ export function LiveAuctionAssistant({ room, participants = [], analyticsData, p
                     setPulse(false);
                 }}
                 className={cn(
-                    "ml-auto grid h-12 w-12 place-items-center rounded-full border border-primary/40 bg-gradient-to-br from-primary/30 via-card to-violet-500/30 text-primary shadow-[0_8px_30px_hsl(222_70%_2%/0.45)] transition hover:scale-105",
+                    "ml-auto grid h-12 w-12 place-items-center rounded-full border border-primary/40 bg-gradient-to-br from-primary/30 via-card to-accent/30 text-primary shadow-[0_8px_30px_hsl(222_70%_2%/0.45)] transition hover:scale-105",
                     pulse && "animate-live",
                 )}
             >

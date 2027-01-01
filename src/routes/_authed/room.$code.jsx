@@ -13,6 +13,7 @@ import { PageHeader, SectionCard } from "@/components/common/Kit";
 import { StatusPill } from "@/components/common/Badges";
 import { PlayerLotCard } from "@/components/auction/PlayerLotCard";
 import { BidConsole } from "@/components/auction/BidConsole";
+import { BidSummaryCards } from "@/components/auction/BidSummaryCards";
 import { getRoomBidIncrement } from "@/lib/bid-rules";
 import { TeamBoard } from "@/components/auction/TeamBoard";
 import { LiveAuctionAssistant } from "@/components/auction/LiveAuctionAssistant";
@@ -104,7 +105,7 @@ function RoomPageContent() {
     if (!state?.room) return null;
     if (pathname !== `/room/${code}`) return <Outlet />;
 
-    const { room, participants, me, isHost, isSuperAdmin, canEnd, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid } = state;
+    const { room, participants, me, isHost, isSuperAdmin, canEnd, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, highestBidder } = state;
     const isMember = state.isMember;
 
     const runBid = async (amount, idempotencyKey, allIn = false, customBid = false, expectedCurrentBid) => {
@@ -202,7 +203,7 @@ function RoomPageContent() {
                         <ArrowLeft className="h-3 w-3" /> Auctions
                     </Link>
                     <span className="flex items-center gap-1.5 font-mono tracking-widest">
-                        {room.status === "AUCTION_LIVE" ? <span className="h-2 w-2 rounded-full bg-pink-400 shadow-[0_0_10px_hsl(330_90%_65%/0.75)]" /> : null}
+                        {room.status === "AUCTION_LIVE" ? <span className="h-2 w-2 rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary)/0.75)]" /> : null}
                         {room.status === "AUCTION_LIVE" ? "LIVE" : room.room_code}
                     </span>
                     <span className="flex items-center gap-1 text-[10.5px] text-muted-foreground">
@@ -231,7 +232,7 @@ function RoomPageContent() {
                 />
             ) : ["AUCTION_LIVE", "AUCTION_PAUSED", "AUCTION_HELD"].includes(room.status) ? (
                 <AuctionView
-                    room={room} participants={participants} me={me} isHost={isHost} canEnd={canEnd} canForceEnd={canForceEnd} lot={lot} queue={queue} mySquad={mySquad}
+                    room={room} participants={participants} me={me} isHost={isHost} canEnd={canEnd} canForceEnd={canForceEnd} lot={lot} queue={queue} mySquad={mySquad} highestBidder={highestBidder}
                     events={events} analyticsData={analyticsData} poolStats={poolStats} mySealedBid={mySealedBid} nextMinBid={nextMinBid} maxBid={maxBid}
                     serverOffset={serverOffset} onRefresh={refresh}
                     busy={busy} code={code}
@@ -279,7 +280,7 @@ function RoomPageContent() {
 }
 
 function AuctionView({
-    room, participants, me, isHost, canEnd, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, busy, code,
+    room, participants, me, isHost, canEnd, canForceEnd, lot, queue, mySquad, events, analyticsData, poolStats, mySealedBid, nextMinBid, maxBid, highestBidder, busy, code,
     serverOffset, onRefresh, onNominate, onBid, onSealedBid, onPause, onResume, onUseHold, onStartUnsold, onSettle, onSkip, onFinalize, onHold,
 }) {
     const timerRemaining = useCountdown(room.lot_ends_at || 0, serverOffset);
@@ -289,6 +290,13 @@ function AuctionView({
     const isLive = room.status === "AUCTION_LIVE";
     const openLot = ["live", "sealed"].includes(room.current_lot_status);
     const myTeam = me?.team_name || "Spectator";
+    const purseSummary = me && me.participant_role !== "spectator" && !me.is_spectator
+        ? {
+            remaining: me.purse_remaining || 0,
+            maximum: maxBid || 0,
+            playersNeeded: Math.max(0, Number(room.min_squad_size || room.squad_size) - (me.players_count || 0)),
+        }
+        : null;
     const availablePoolCount = useMemo(
         () => (analyticsData?.playerPool || []).filter((player) =>
             player.status === "available"
@@ -324,31 +332,16 @@ function AuctionView({
 
                 <div className="order-1 space-y-3 lg:order-2">
                     <RoomWidgetBoundary name="player bidding panel" fallback="The player bidding panel could not render. Refresh the room to restore it.">
+                        <BidSummaryCards room={room} highestBidder={highestBidder} />
                         <PlayerLotCard player={openLot || room.current_lot_status === "settled" ? lot : null} compact />
                         {openLot ? (
                             <BidConsole
-                                room={room} me={me} maxBid={maxBid} nextMin={nextMinBid} remaining={remaining}
+                                room={room} me={me} maxBid={maxBid} nextMin={nextMinBid} remaining={remaining} purseSummary={purseSummary}
                                 onBid={onBid} onSealedBid={onSealedBid} onUseHold={onUseHold} mySealedBid={mySealedBid}
                                 busy={!!busy} isLive={isLive}
                             />
                         ) : null}
                     </RoomWidgetBoundary>
-
-                    {me && me.participant_role !== "spectator" && !me.is_spectator ? (
-                        <>
-                            <div className="grid grid-cols-3 gap-2">
-                                <PurseCard label="Purse left" value={formatIndianCurrency(me.purse_remaining || 0)} />
-                                <PurseCard label="Max you can bid" value={formatIndianCurrency(maxBid || 0)} accent />
-                                <PurseCard label="Players needed" value={Math.max(0, Number(room.min_squad_size || room.squad_size) - (me.players_count || 0))} />
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-[11px]">
-                                <span className="font-semibold uppercase tracking-wider text-muted-foreground">Last sold</span>
-                                {room.last_sold_name
-                                    ? <span className="min-w-0 truncate"><strong>{room.last_sold_name}</strong> → {room.last_sold_to || "Team"} · {formatIndianCurrency(room.last_sold_price || 0)}</span>
-                                    : <span className="text-muted-foreground">No player sold yet</span>}
-                            </div>
-                        </>
-                    ) : null}
 
                     {isHost ? (
                         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card/50 px-3 py-2">
@@ -445,15 +438,6 @@ function MiniStat({ label, value, accent }) {
         <div className="rounded-lg border border-border/70 bg-card/60 px-2.5 py-2">
             <p className="text-[9px] uppercase tracking-wider text-muted-foreground">{label}</p>
             <p className={`num truncate text-[13px] font-semibold ${accent ? "text-accent" : ""}`}>{value}</p>
-        </div>
-    );
-}
-
-function PurseCard({ label, value, accent = false }) {
-    return (
-        <div className="min-w-0 rounded-lg border border-border/70 bg-card/60 px-2.5 py-3 sm:px-3">
-            <p className="truncate text-[9px] uppercase tracking-wider text-muted-foreground">{label}</p>
-            <p className={`num mt-1 truncate text-[12px] font-bold sm:text-sm ${accent ? "text-primary" : ""}`}>{value}</p>
         </div>
     );
 }

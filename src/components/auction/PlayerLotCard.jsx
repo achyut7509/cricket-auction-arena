@@ -48,71 +48,71 @@ export function PlayerLotCard({ player, compact = false }) {
     const isWicketkeeper = /keeper|wicket/i.test(role);
 
     return (
-        <div className="rounded-2xl bg-slate-100 p-3 sm:p-5">
+        <div className="rounded-2xl bg-secondary/30 p-3 sm:p-5">
             <article className={cn(
-                "relative mx-auto flex min-h-[310px] max-w-[430px] flex-col overflow-hidden rounded-[22px] border border-fuchsia-400/80 bg-gradient-to-br from-[#2b1533] via-[#1b1124] to-[#0b0c14] p-5 text-white shadow-[0_20px_55px_rgba(26,12,40,0.28)] sm:min-h-[340px] sm:p-6",
+                "relative mx-auto flex min-h-[310px] max-w-[430px] flex-col overflow-hidden rounded-[22px] border border-primary/40 bg-gradient-to-br from-primary/10 via-card to-background p-5 text-foreground shadow-2xl sm:min-h-[340px] sm:p-6",
                 compact && "text-sm",
             )}>
-                <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-fuchsia-500/10 blur-3xl" />
-                <div className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-blue-500/10 blur-3xl" />
+                <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-primary/10 blur-3xl" />
+                <div className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-accent/10 blur-3xl" />
                 <div className="relative flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
                         {image ? (
-                            <img src={image} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover ring-1 ring-white/20" />
+                            <img src={image} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover ring-1 ring-border" />
                         ) : (
-                            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/10 text-xs font-bold tracking-widest text-fuchsia-100">
+                            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-primary/10 text-xs font-bold tracking-widest text-primary">
                                 {(player.price_tier || "PLAYER").slice(0, 8).toUpperCase()}
                             </span>
                         )}
                         <div className="min-w-0">
-                            <p className="truncate text-[10px] font-semibold uppercase tracking-[0.18em] text-fuchsia-200">{category}</p>
+                            <p className="truncate text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">{category}</p>
                         </div>
                     </div>
                     {isWicketkeeper ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[9px] font-semibold uppercase tracking-wide text-white">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-[9px] font-semibold uppercase tracking-wide text-primary">
                             <ShieldCheck className="h-3 w-3" /> Keeper
                         </span>
                     ) : null}
                 </div>
 
                 <h3 className="relative mt-5 font-display text-2xl font-bold leading-tight tracking-tight sm:text-3xl">{player.full_name}</h3>
-                <p className="relative mt-1 min-h-4 text-[11px] text-white/60">
+                <p className="relative mt-1 min-h-4 text-[11px] text-muted-foreground">
                     {[player.nationality, role].filter(Boolean).join(" · ") || "Player details"}
                 </p>
 
                 {compactStats.length ? (
                     <div className="relative mt-5 grid grid-cols-3 gap-2">
                         {compactStats.map(({ label, value }) => (
-                            <div key={label} className="min-w-0 rounded-lg bg-white/[0.08] px-2 py-2.5 text-center">
-                                <p className="truncate text-[9px] font-semibold uppercase tracking-wide text-white/55">{label}</p>
+                            <div key={label} className="min-w-0 rounded-lg border border-border/70 bg-background/60 px-2 py-2.5 text-center">
+                                <p className="truncate text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
                                 <p className="num mt-1 truncate text-lg font-bold tracking-tight">{value}</p>
                             </div>
                         ))}
                     </div>
                 ) : null}
 
-                {recordLabel(player) ? <p className="relative mt-2 text-center text-[10px] text-white/55">{recordLabel(player)}</p> : null}
+                {recordLabel(player) ? <p className="relative mt-2 text-center text-[10px] text-muted-foreground">{recordLabel(player)}</p> : null}
 
                 {previousTeam ? (
-                    <div className="relative mt-auto flex items-center gap-2 rounded-lg border border-rose-300/30 bg-rose-500/10 px-3 py-2.5">
-                        <span className="h-7 w-1 shrink-0 rounded-full bg-rose-400" />
+                    <div className="relative mt-auto flex items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2.5">
+                        <span className="h-7 w-1 shrink-0 rounded-full bg-accent" />
                         <div className="min-w-0">
                             <p className="truncate text-[11px] font-semibold">{previousTeam}</p>
-                            <p className="text-[9px] text-white/55">Previous team</p>
+                            <p className="text-[9px] text-muted-foreground">Previous team</p>
                         </div>
                     </div>
                 ) : null}
 
                 {additionalStats.length || details.length ? (
                     <details className="group relative mt-2">
-                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-white/60">
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
                             More player details <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
                         </summary>
                         <dl className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1 sm:grid-cols-3">
                             {[...additionalStats.map(({ label, value }) => [label, value]), ...details].map(([label, value], index) => (
                                 <div key={`${label}-${index}`} className="min-w-0">
-                                    <dt className="truncate text-[8px] uppercase tracking-wide text-white/45">{label}</dt>
-                                    <dd className="truncate text-[10px] font-medium text-white/90">{String(value)}</dd>
+                                    <dt className="truncate text-[8px] uppercase tracking-wide text-muted-foreground">{label}</dt>
+                                    <dd className="truncate text-[10px] font-medium text-foreground">{String(value)}</dd>
                                 </div>
                             ))}
                         </dl>
