@@ -1,4 +1,4 @@
-# Cricket Auction Arena — Base44-free edition
+# Cricket Auction Arena — Local PostgreSQL
 
 A self-hostable React 19 + TanStack Start cricket auction application. Base44 SDK, Base44 Vite plugin, Base44 authentication, Base44 entities, Base44 AI gateway, and Base44 deployment hooks have been removed from the runtime.
 
@@ -6,45 +6,68 @@ A self-hostable React 19 + TanStack Start cricket auction application. Base44 SD
 
 - UI: React 19, TanStack Start, Vite
 - Backend: TanStack Start server functions
-- Database: PostgreSQL via Cloudflare Hyperdrive
-- Local development database: PostgreSQL configured through Wrangler's local Hyperdrive emulator
+- Primary database: PostgreSQL on the owner's Windows machine
+- Local development: direct PostgreSQL connection through Wrangler's local Hyperdrive emulator
+- Production: Cloudflare Workers → Hyperdrive → Workers VPC TCP service → Cloudflare Tunnel → Windows PostgreSQL
 - Authentication: application-owned email/password accounts and database-backed sessions
-- Deployment: Cloudflare Workers + Hyperdrive + PostgreSQL
+- Deployment: Cloudflare Workers + Hyperdrive + Workers VPC (beta)
 
 Entity records use a PostgreSQL `JSONB` document to preserve existing fields. Authentication and session records have dedicated PostgreSQL columns.
+Relationships between entity records remain in their existing JSON fields; this schema does not invent relational foreign keys that were not present in the D1 model.
 
 ## Requirements
 
 - Node.js 22.19 or newer (required by the resolved Wrangler/Cloudflare toolchain)
 - npm
-- Cloudflare account only for hosted deployment
+- PostgreSQL on Windows, listening on local port `5433`
+- Cloudflare account and a continuously running `cloudflared` tunnel for production
 
 ## Run locally (Windows PowerShell)
 
 ```powershell
 npm install
+Copy-Item .env.example .env
+Copy-Item .dev.vars.example .dev.vars
+notepad .env
+notepad .dev.vars
 ```
 
-Copy `.env.example` to the ignored `.env` file and set `DATABASE_URL` to the target database. Set `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` to the PostgreSQL database the local app should use; these can be different if you want an isolated local database. `DATABASE_URL` is used by the schema and migration scripts; Wrangler uses the Hyperdrive variable for local runtime connections.
+Edit these files locally; never commit them or paste their contents into chat. Set `DATABASE_URL` to the local owner connection and use a URL-safe generated password for `APP_DB_PASSWORD`. `APP_DATABASE_URL` and `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` must use the restricted application role, not the PostgreSQL owner. `DATABASE_URL` is used by migrations, backups, and import scripts; Wrangler uses the `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` variable for application queries. For local first-login bootstrap, put the same `SUPER_ADMIN_PASSWORD` in `.dev.vars`; the `.env` copy is used by the reset script.
 
 ```powershell
+npm run db:backup:schema
 npm run db:init
+npm run db:role:provision -- --apply
+npm run db:check
 npm run dev
 ```
 
 Open the local URL printed by Vite.
 
+`db:check` verifies the restricted app role connects to `cricket-auction-arena` on port `5433`, that the core auth tables exist, and that the role has no elevated PostgreSQL attributes.
+`db:backup:schema` writes an ignored SQL schema dump under `.backups`. Use `npm run db:backup:full` for a full custom-format data backup. The scripts use `pg_dump` from `PATH` or a standard Windows PostgreSQL installation; set `PG_DUMP_PATH` if it is installed elsewhere. Restore a full custom-format backup through pgAdmin into a separate empty database first; do not select options that drop existing objects.
+
 ## Migrate Cloudflare D1 to PostgreSQL
 
-1. Authenticate Wrangler (`npx wrangler login`) and set `DATABASE_URL` to the target PostgreSQL URL in your local environment. Initialize its schema with `npm run db:init`.
-2. Confirm that `wrangler.jsonc` points at the intended Cloudflare D1 database and that PostgreSQL is the intended destination.
-3. Run the explicit import command:
+1. Stop application writes to D1. Back up the local PostgreSQL database with `npm run db:backup:full`.
+2. Authenticate Wrangler (`npx wrangler login`) and set `DATABASE_URL` to the local PostgreSQL owner connection in `.env`.
+3. Initialize the PostgreSQL schema and import D1:
 
    ```powershell
+   npm run db:init
    npm run db:migrate:d1 -- --apply
    ```
 
-Stop writes to the source application while importing. The importer reads application tables (`users`, `sessions`, and `entity_*`) from remote D1 and upserts records by `id` in PostgreSQL. It does not delete D1 data or clear PostgreSQL tables. Back up the destination first; duplicate unique values or incompatible schema will stop the import and report an error.
+The importer reads every non-system D1 table and supports `users`, `sessions`, and `entity_*`. It upserts by ID, reports source/destination counts, verifies imported IDs, and does not delete source records or clear PostgreSQL tables. Unsupported tables or incompatible schemas stop the import instead of being silently skipped. Resolve any reported unsupported table before cutover.
+
+After import, reset the reserved Host password if needed and provision the restricted app role:
+
+```powershell
+npm run db:reset:super-admin -- --apply
+npm run db:role:provision -- --apply
+```
+
+Keep the D1 binding until counts and IDs are verified. It is not used by application runtime; it exists only for this one-time source import.
 
 ## Host login
 
@@ -53,9 +76,9 @@ The dedicated Host account is provisioned automatically on first successful logi
 - Username: `host@123`
 - On a fresh database, set `SUPER_ADMIN_PASSWORD` in the local Worker secrets (`.dev.vars`) before first login. For a deployed Worker, set it with `wrangler secret put SUPER_ADMIN_PASSWORD`.
 
-The password is hashed into the user record at bootstrap. Migrated users keep their existing hash and must sign in with their existing password; changing the environment secret does not reset an existing account.
+The password is hashed into the PostgreSQL user record at bootstrap. Migrated users keep their existing hash and must sign in with their existing password; changing the environment secret does not reset an existing account.
 
-To reset the password of an existing `host@123` account, set `DATABASE_URL` to the same PostgreSQL database used by the deployed Worker and set `SUPER_ADMIN_PASSWORD` in your ignored `.env` file. Then run `npm run db:reset:super-admin -- --apply`. This updates only the exact `host@123` user and requires the explicit `--apply` flag.
+To reset the password of an existing `host@123` account, set `DATABASE_URL` to the local PostgreSQL database used by Hyperdrive and set `SUPER_ADMIN_PASSWORD` in your ignored `.env` file. Then run `npm run db:reset:super-admin -- --apply`. This updates only the exact `host@123` user and requires the explicit `--apply` flag. For a fresh production database, set the Worker secret with `npx wrangler secret put SUPER_ADMIN_PASSWORD` and bootstrap once by signing in with that exact password.
 
 The Host is sent directly to `/admin/players`. Player database operations are authorized by server-side role checks. Participants have no access to Host player-management server functions.
 
@@ -69,23 +92,38 @@ psql $env:DATABASE_URL -c "UPDATE users SET role='admin' WHERE email='your-email
 
 For hosted deployment, run the statement against the PostgreSQL database configured by Hyperdrive.
 
-## Deploy to Cloudflare
+## Production: Windows PostgreSQL through Workers VPC
 
-1. Create a Hyperdrive configuration for PostgreSQL in the Cloudflare dashboard, then replace the local/generated `HYPERDRIVE` ID in `wrangler.jsonc` with its ID. Keep the connection string in Hyperdrive; do not commit it.
-2. Apply the PostgreSQL schema from a trusted local shell with `DATABASE_URL` set:
+Workers VPC is currently beta. Cloudflare's documented route for a private PostgreSQL server is Hyperdrive → TCP VPC Service → remotely managed Tunnel → PostgreSQL. The Windows computer must remain powered on and connected for production to work. This is a single-host design without database failover.
+
+1. Back up the database, enable PostgreSQL TLS, and create the restricted `APP_DB_USER` role. Keep PostgreSQL listening on its local interface at port `5433`; do not create router port-forwarding or public firewall rules.
+2. In the Cloudflare dashboard, create a remotely managed Tunnel under **Workers VPC → Tunnels**. Install the current Windows `cloudflared` package on the PostgreSQL computer and run the dashboard-generated service-install command in an elevated PowerShell window. Keep its tunnel token private. Verify the service starts automatically and is connected. Workers VPC requires Cloudflare Tunnel `2025.7.0` or later and outbound QUIC on UDP port `7844`.
+3. Upload the PostgreSQL CA certificate and create a TCP VPC Service. For a database bound to localhost on the same PC as `cloudflared`, the installed Wrangler version supports:
 
    ```powershell
-   npm run db:init
+   npx wrangler cert upload certificate-authority --ca-cert .\postgres-ca.crt --name cricket-postgres-ca
+   npx wrangler vpc service create cricket-postgres `
+     --type tcp `
+     --tcp-port 5433 `
+     --app-protocol postgresql `
+     --tunnel-id <TUNNEL_ID> `
+     --hostname localhost `
+     --cert-verification-mode verify_ca `
+     --certificate-authority <CA_CERTIFICATE_ID>
    ```
 
-3. Authenticate Wrangler and deploy:
+   Save the returned VPC Service ID. Do not disable certificate verification in production.
+4. In the Cloudflare dashboard, update the existing Hyperdrive configuration to use the VPC Service as its origin, database `cricket-auction-arena`, and the restricted app role credentials with PostgreSQL TLS required. This avoids placing the database password in shell history. Keep the existing `HYPERDRIVE` binding name; its `wrangler.jsonc` ID must reference that updated Hyperdrive config. The configured Hyperdrive origin currently points to a hosted database and must be changed before production uses local PostgreSQL.
+5. From a trusted local terminal, initialize/import the database, run the super-admin reset if needed, set the `SUPER_ADMIN_PASSWORD` Worker secret, then authenticate and deploy:
 
    ```powershell
    npx wrangler login
    npm run deploy
    ```
 
-The existing D1 binding remains configured only as the source for the one-time import; application reads and writes use Hyperdrive/PostgreSQL. Durable Objects remain enabled for live-auction realtime events. Hyperdrive must point to a network-accessible PostgreSQL endpoint; a developer machine's `localhost` URL is only reachable when running locally. The Cloudflare free plan has request, storage, and compute quotas; it is not unlimited.
+6. Confirm the tunnel service is running, verify the Worker can authenticate against the PostgreSQL database, and exercise login, room creation, bidding, settlement, and match/scoring flows before treating the cutover as complete.
+
+Do not deploy the Worker to the local PostgreSQL origin until the VPC Service, TLS verification, and Hyperdrive origin are configured and tested. Durable Objects remain in use for WebSockets and scheduled auction alarms; persistent application records and authentication remain in PostgreSQL.
 
 ## Data model
 

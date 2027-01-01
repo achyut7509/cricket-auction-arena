@@ -1,0 +1,2 @@
+# Local Worker secret used only when bootstrapping a missing Global Super Admin.
+SUPER_ADMIN_PASSWORD=replace-with-a-long-unique-secret

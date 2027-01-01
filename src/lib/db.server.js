@@ -12,101 +12,10 @@ const tableName = (name) => {
   return `entity_${name.toLowerCase()}`;
 };
 const db = () => postgresDatabase(env);
-// Runtime schema checks are idempotent and all table names come from TABLES.
-let schemaReady = false;
-async function ensureColumn(D, table, column, definition) {
-  await D.prepare(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`).run();
-}
-async function ensureDatabaseSchema(D) {
-  if (schemaReady) return;
-  await (async () => {
-    await D.prepare(`CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      username TEXT,
-      email TEXT,
-      display_name TEXT,
-      role TEXT NOT NULL DEFAULT 'user',
-      password_hash TEXT,
-      salt TEXT,
-      created_at BIGINT
-    )`).run();
-    await ensureColumn(D, 'users', 'username', 'TEXT');
-    await ensureColumn(D, 'users', 'email', 'TEXT');
-    await ensureColumn(D, 'users', 'display_name', 'TEXT');
-    await ensureColumn(D, 'users', 'role', "TEXT NOT NULL DEFAULT 'user'");
-    await ensureColumn(D, 'users', 'password_hash', 'TEXT');
-    await ensureColumn(D, 'users', 'salt', 'TEXT');
-    await ensureColumn(D, 'users', 'created_at', 'BIGINT');
-    await D.prepare(`UPDATE users SET username=lower(email) WHERE username IS NULL OR trim(username)=''`).run();
-    // The immutable bootstrap identity is the sole global super-admin principal.
-    // Existing installations are upgraded from the legacy 'host' role in place.
-    await D.prepare(`UPDATE users SET role='GLOBAL_SUPER_ADMIN' WHERE lower(username)=?`).bind(HOST_USERNAME).run();
-    await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique_idx ON users(username) WHERE username IS NOT NULL`).run();
-    await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_idx ON users(email) WHERE email IS NOT NULL`).run();
-
-    await D.prepare(`CREATE TABLE IF NOT EXISTS sessions (
-      id TEXT PRIMARY KEY,
-      token_hash TEXT,
-      user_id TEXT NOT NULL,
-      expires_at BIGINT NOT NULL
-    )`).run();
-    await ensureColumn(D, 'sessions', 'id', 'TEXT');
-    await ensureColumn(D, 'sessions', 'token_hash', 'TEXT');
-    await ensureColumn(D, 'sessions', 'user_id', 'TEXT');
-    await ensureColumn(D, 'sessions', 'expires_at', 'BIGINT');
-    await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS sessions_token_hash_unique_idx ON sessions(token_hash) WHERE token_hash IS NOT NULL`).run();
-    await D.prepare(`CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at)`).run();
-
-    for (const name of TABLES) {
-      const table = tableName(name);
-      await D.prepare(`CREATE TABLE IF NOT EXISTS ${table} (
-        id TEXT PRIMARY KEY,
-        data JSONB NOT NULL DEFAULT '{}'::jsonb,
-        created_date TEXT NOT NULL,
-        updated_date TEXT NOT NULL
-      )`).run();
-      await D.prepare(`CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table}(created_date)`).run();
-    }
-    await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_auctionbid_idempotency_unique_idx
-      ON entity_auctionbid(json_extract(data, '$.room_id'), json_extract(data, '$.idempotency_key'))
-      WHERE json_extract(data, '$.idempotency_key') IS NOT NULL AND json_extract(data, '$.idempotency_key') != ''`).run();
-  })();
-  schemaReady = true;
-}
-
-const entitySchemaReady = new Set();
-async function ensureEntityTable(D, table) {
-  if (entitySchemaReady.has(table)) return;
-  await (async () => {
-      await D.prepare(`CREATE TABLE IF NOT EXISTS ${table} (
-        id TEXT PRIMARY KEY,
-        data JSONB NOT NULL DEFAULT '{}'::jsonb,
-        created_date TEXT NOT NULL,
-        updated_date TEXT NOT NULL
-      )`).run();
-      await D.prepare(`CREATE INDEX IF NOT EXISTS ${table}_created_idx ON ${table}(created_date)`).run();
-      if (table === 'entity_auctionbid') {
-        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_auctionbid_idempotency_unique_idx
-          ON entity_auctionbid(json_extract(data, '$.room_id'), json_extract(data, '$.idempotency_key'))
-          WHERE json_extract(data, '$.idempotency_key') IS NOT NULL AND json_extract(data, '$.idempotency_key') != ''`).run();
-      }
-      if (table === 'entity_match') {
-        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_match_fixture_unique_idx
-          ON entity_match(json_extract(data, '$.room_id'), json_extract(data, '$.fixture_key'))
-          WHERE json_extract(data, '$.fixture_key') IS NOT NULL AND json_extract(data, '$.fixture_key') != ''`).run();
-      }
-      if (table === 'entity_tournamentleaderboardsnapshot') {
-        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_tournament_leaderboard_snapshot_unique_idx
-          ON entity_tournamentleaderboardsnapshot(json_extract(data, '$.room_id'), json_extract(data, '$.completed_matches'))
-          WHERE json_extract(data, '$.room_id') IS NOT NULL AND json_extract(data, '$.completed_matches') IS NOT NULL`).run();
-      }
-      if (table === 'entity_scoringconfiguration') {
-        await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_scoring_configuration_version_unique_idx
-          ON entity_scoringconfiguration(json_extract(data, '$.format'), json_extract(data, '$.version'))
-          WHERE json_extract(data, '$.format') IS NOT NULL AND json_extract(data, '$.version') IS NOT NULL`).run();
-      }
-  })();
-  entitySchemaReady.add(table);
+const entityTableNames = new Set(TABLES.map(tableName));
+// Migrations create the tables offline; runtime only validates generated table names.
+function ensureEntityTable(_database, table) {
+  if (!entityTableNames.has(table)) throw new Error(`Unknown entity table: ${table}`);
 }
 const parse = (row) => row ? ({ id: row.id, ...(typeof row.data === 'string' ? JSON.parse(row.data) : row.data), created_date: row.created_date, updated_date: row.updated_date }) : null;
 const json = (value) => JSON.stringify(value ?? {});
@@ -245,7 +154,6 @@ export function entityStore(database = null) {
  * role, username and reserved account email are re-read from PostgreSQL and never trusted from UI state. */
 export async function isGlobalSuperAdminAccount(userId) {
   if (!userId) return false;
-  await ensureDatabaseSchema(db());
   const row = await db().prepare(
     'SELECT id FROM users WHERE id=? AND lower(username)=? AND role=? LIMIT 1'
   ).bind(String(userId), HOST_USERNAME, 'GLOBAL_SUPER_ADMIN').first();
@@ -253,16 +161,14 @@ export async function isGlobalSuperAdminAccount(userId) {
 }
 
 export async function getCurrentUser(request) {
-  await ensureDatabaseSchema(db());
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') || request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1];
   if (!token) return null;
   const row = await db().prepare('SELECT u.id,u.email,u.username,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha256(decodeURIComponent(token)),Date.now()).first();
   return row ? {id:row.id,email:row.email,username:row.username,full_name:row.display_name,role:row.role === 'GLOBAL_SUPER_ADMIN' && String(row.username || '').toLowerCase() === HOST_USERNAME ? 'GLOBAL_SUPER_ADMIN' : row.role === 'GLOBAL_SUPER_ADMIN' ? 'user' : row.role} : null;
 }
 export async function sha256(value) { const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
-export async function createSession(userId) { await ensureDatabaseSchema(db()); const token=crypto.randomUUID()+crypto.randomUUID(); await db().prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at) VALUES(?,?,?,?)').bind(crypto.randomUUID(),await sha256(token),userId,Date.now()+30*24*60*60*1000).run(); return token; }
+export async function createSession(userId) { const token=crypto.randomUUID()+crypto.randomUUID(); await db().prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at) VALUES(?,?,?,?)').bind(crypto.randomUUID(),await sha256(token),userId,Date.now()+30*24*60*60*1000).run(); return token; }
 export async function registerUser(email,password,displayName='') {
-  await ensureDatabaseSchema(db());
   const normalized=email.trim().toLowerCase();
   if(!/^\S+@\S+\.\S+$/.test(normalized)) throw new Error('Enter a valid email address');
   if(normalized===HOST_EMAIL) throw new Error('This email address is reserved');
@@ -296,7 +202,6 @@ export async function registerUser(email,password,displayName='') {
   return {user,token};
 }
 export async function loginUser(identifier,password) {
-  await ensureDatabaseSchema(db());
   const normalized=identifier.trim().toLowerCase();
   let u;
   if(normalized===HOST_USERNAME) {
@@ -324,7 +229,7 @@ export async function loginUser(identifier,password) {
   }
   return {user:{id:u.id,email:u.email,full_name:u.display_name,role:u.role},token:await createSession(u.id)};
 }
-export async function revokeSession(request) { await ensureDatabaseSchema(db()); const token=request.headers.get('authorization')?.replace(/^Bearer\s+/i,'')||request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1]; if(token) await db().prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256(decodeURIComponent(token))).run(); }
+export async function revokeSession(request) { const token=request.headers.get('authorization')?.replace(/^Bearer\s+/i,'')||request.headers.get('cookie')?.match(/(?:^|;\s*)arena_session=([^;]+)/)?.[1]; if(token) await db().prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256(decodeURIComponent(token))).run(); }
 
 
 /** Publish a small room event through its Cloudflare Durable Object. */
@@ -381,4 +286,4 @@ export async function permanentlyDeleteCompletedAuction(roomId, audit) {
   return { success: true };
 }
 
-export async function countRegisteredUsers() { await ensureDatabaseSchema(db()); const row = await db().prepare('SELECT COUNT(*) AS total FROM users').first(); return Number(row?.total || 0); }
+export async function countRegisteredUsers() { const row = await db().prepare('SELECT COUNT(*) AS total FROM users').first(); return Number(row?.total || 0); }

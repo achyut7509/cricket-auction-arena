@@ -69,7 +69,8 @@ test('Global Super Admin deletion endpoint does not apply owner or lifecycle che
 
 test('reserved Super Admin bootstrap and login are keyed to Host@123, not a mutable contact email', async () => {
   const database = await readFile(new URL('../src/lib/db.server.js', import.meta.url), 'utf8');
-  assert.match(database, /WHERE lower\(username\)=\?`\)\.bind\(HOST_USERNAME\)/);
+  const migration = await readFile(new URL('../postgres/migrations/0002_auth_schema_upgrade.sql', import.meta.url), 'utf8');
+  assert.match(migration, /UPDATE users\s+SET role = 'GLOBAL_SUPER_ADMIN'\s+WHERE lower\(username\) = 'host@123'/);
   assert.match(database, /String\(u\.username \|\| ''\)\.toLowerCase\(\)===HOST_USERNAME/);
   assert.doesNotMatch(database, /u\.email!==HOST_EMAIL/);
 });

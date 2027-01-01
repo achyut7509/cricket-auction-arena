@@ -32,11 +32,11 @@ function readD1(sql) {
 }
 
 const tables = readD1(
-  "SELECT name FROM sqlite_master WHERE type='table' AND (name='users' OR name='sessions' OR name LIKE 'entity_%') AND name != 'd1_migrations' ORDER BY name",
+  "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'd1_migrations' ORDER BY name",
 ).map((row) => row.name);
 
 if (!tables.length || tables.some((table) => !/^(users|sessions|entity_[a-z0-9_]+)$/.test(table))) {
-  throw new Error("D1 returned no supported application tables or an unsupported table name.");
+  throw new Error("D1 returned no application tables or contains a table outside the supported users, sessions, and entity_* schema.");
 }
 
 const pool = new Pool({ connectionString, connectionTimeoutMillis: 10_000 });
@@ -45,8 +45,21 @@ let total = 0;
 try {
   await pool.query("SELECT 1");
   for (const table of tables) {
+    if (table.startsWith("entity_")) {
+      await pool.query(
+        `CREATE TABLE IF NOT EXISTS "${table}" (
+          id TEXT PRIMARY KEY,
+          data JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_date TEXT NOT NULL,
+          updated_date TEXT NOT NULL
+        )`,
+      );
+      await pool.query(`CREATE INDEX IF NOT EXISTS "${table}_created_idx" ON "${table}"(created_date)`);
+    }
+
     let offset = 0;
     let tableTotal = 0;
+    const sourceCount = Number(readD1(`SELECT COUNT(*) AS count FROM "${table}"`)[0]?.count || 0);
     while (true) {
       const rows = readD1(`SELECT * FROM "${table}" ORDER BY rowid LIMIT ${PAGE_SIZE} OFFSET ${offset}`);
       if (!rows.length) break;
@@ -89,12 +102,31 @@ try {
         client.release();
       }
 
+      const importedIds = rows.map((row) => row.id);
+      const verified = await pool.query(
+        `SELECT id FROM "${table}" WHERE id = ANY($1::text[])`,
+        [importedIds],
+      );
+      if (verified.rowCount !== importedIds.length) {
+        throw new Error(`PostgreSQL is missing one or more imported IDs from ${table}.`);
+      }
+
       offset += rows.length;
       tableTotal += rows.length;
     }
     total += tableTotal;
-    console.log(`${table}: ${tableTotal} rows imported`);
+    const destinationCount = Number((await pool.query(`SELECT COUNT(*) AS count FROM "${table}"`)).rows[0].count);
+    console.log(`${table}: D1=${sourceCount}; PostgreSQL=${destinationCount}; imported IDs verified=${tableTotal}`);
   }
+
+  await pool.query(
+    `UPDATE users
+     SET username = lower(email)
+     WHERE username IS NULL OR trim(username) = ''`,
+  );
+  await pool.query(
+    `UPDATE users SET role = 'GLOBAL_SUPER_ADMIN' WHERE lower(username) = 'host@123'`,
+  );
   console.log(`D1-to-PostgreSQL import complete: ${total} rows across ${tables.length} tables.`);
 } finally {
   await pool.end();
