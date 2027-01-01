@@ -114,6 +114,7 @@ test("simulator returns four Test innings and records run-outs as non-bowler wic
         format: "Test",
         seed: 91234,
     });
+
     assert.equal(result.inningsCount, 4);
     assert.equal(result.innings.length, 4);
     assert.ok(result.deliveries.some((delivery) => delivery.innings === 4));
@@ -139,4 +140,30 @@ test("simulator returns four Test innings and records run-outs as non-bowler wic
         assert.equal(performance.direct_run_outs, directRunOuts.get(performance.player_key) || 0);
         assert.equal(performance.shared_run_outs, sharedRunOuts.get(performance.player_key) || 0);
     }
+});
+
+test("simulator handles five-player squads and participant records with database IDs", () => {
+    const squad = (team) => Array.from({ length: 5 }, (_, index) => ({
+        player_key: `${team}-${index}`,
+        player_name: `${team} Player ${index}`,
+        participant_id: team,
+        team_name: team,
+        playing_role: index < 2 ? "Batter" : "Bowler",
+        batting_order: index + 1,
+        performance_score: 60,
+    }));
+    const result = simulateMatch({
+        teamA: { id: "team-a", team_name: "Alpha" },
+        teamB: { id: "team-b", team_name: "Beta" },
+        squadA: squad("team-a"),
+        squadB: squad("team-b"),
+        pool: {},
+        format: "T20",
+        seed: 91234,
+    });
+
+    assert.equal(result.innings.length, 2);
+    assert.deepEqual(result.innings.map((innings) => innings.participant_id), ["team-a", "team-b"]);
+    assert.ok(result.innings.every((innings) => innings.wickets <= 4));
+    assert.ok(result.deliveries.every((delivery) => delivery.batter_key && delivery.bowler_key));
 });

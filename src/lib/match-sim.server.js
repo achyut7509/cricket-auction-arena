@@ -63,7 +63,7 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
     const playingXIB = battingOrder(squadB, pool).slice(0, 11);
 
     const side = (team, squad) => ({
-        id: team.participant_id,
+        id: team.participant_id || team.id,
         name: team.team_name,
         batters: battingOrder(squad, pool).map((s) => ({
             key: s.player_key,
@@ -131,7 +131,8 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
 
         const currentOver = () => Math.floor(legalBalls / 6);
         const remainingBalls = () => oversLimit * 6 - legalBalls;
-        const allOut = () => wickets >= 10 || nextBatter > 10;
+        const maximumWickets = Math.max(0, Math.min(10, inningsBatters.length - 1));
+        const allOut = () => wickets >= maximumWickets;
 
         while (legalBalls < oversLimit * 6 && !allOut()) {
             if (target != null && runs >= target) break;
@@ -355,7 +356,8 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
 
         if (fourth.runs >= target) {
             winnerId = fourthBatting.id;
-            resultText = `${fourthBatting.name} won by ${10 - fourth.wickets} wicket${10 - fourth.wickets === 1 ? "" : "s"}`;
+            const wicketsRemaining = Math.max(0, fourthBatting.batters.length - 1 - fourth.wickets);
+            resultText = `${fourthBatting.name} won by ${wicketsRemaining} wicket${wicketsRemaining === 1 ? "" : "s"}`;
         } else if (fourth.allOut) {
             const margin = target - fourth.runs - 1;
             if (margin === 0) {
@@ -371,7 +373,8 @@ export function simulateMatch({ teamA, teamB, squadA, squadB, pool, format = "T2
         }
     } else if (second.runs >= secondTarget) {
         winnerId = B.id;
-        resultText = `${B.name} won by ${10 - second.wickets} wicket${10 - second.wickets === 1 ? "" : "s"}`;
+        const wicketsRemaining = Math.max(0, B.batters.length - 1 - second.wickets);
+        resultText = `${B.name} won by ${wicketsRemaining} wicket${wicketsRemaining === 1 ? "" : "s"}`;
     } else if (second.runs === first.runs) {
         isTie = true;
         resultText = "Match tied";
