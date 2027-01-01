@@ -13,6 +13,7 @@ const countRegisteredUsers = async (...args) => (await dbServer()).countRegister
 const isGlobalSuperAdminAccount = async (...args) => (await dbServer()).isGlobalSuperAdminAccount(...args);
 import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, createBidderHoldPatch, getLeadershipDeadline, canDeleteAuction, canForceEndAuction, canEndAuction, summarizeSquadCompletion } from "@/lib/auction-calculations";
 import { getUniqueActiveBidders } from "@/lib/auction-participants";
+import { selectRandomAvailablePlayer } from "@/lib/auction-player-selection";
 import {
     BIDDER_RATING_CALCULATION_VERSION,
     DEFAULT_BIDDER_SCORING_WEIGHTS,
@@ -243,6 +244,16 @@ async function nextAvailableLot(db, room, excludeKey) {
     );
     const items = rows.items || rows;
     return items.find((p) => p.player_key !== excludeKey) || null;
+}
+
+async function randomAvailableLot(db, room, excludeKey) {
+    const rows = await db.entities.AuctionPlayerPool.filter(
+        { room_id: room.id, status: "available", auction_round: Math.max(1, Number(room.auction_round || 1)) },
+        { limit: 5000 },
+    );
+    const items = rows.items || rows;
+    const randomValue = crypto.getRandomValues(new Uint32Array(1))[0] / 0x100000000;
+    return selectRandomAvailablePlayer(items, excludeKey, () => randomValue);
 }
 
 async function reactivateUnsoldPlayers(db, room, actorName = "Auctioneer", shouldBroadcast = true, selectedPlayerIds = []) {
@@ -1099,7 +1110,7 @@ export const nominatePlayer = createServerFn({ method: "POST" })
             if (Number(player.auction_round || 1) !== Math.max(1, Number(room.auction_round || 1))) return { ok: false, error: "That player is not part of the current auction round." };
             if (player.status === "nominated") return { ok: false, error: "That player is already nominated." };
         } else {
-            player = await nextAvailableLot(db, room, "");
+            player = await randomAvailableLot(db, room, "");
             if (!player) return { ok: false, error: "No players left in the pool." };
         }
 

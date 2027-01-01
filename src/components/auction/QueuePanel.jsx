@@ -1,5 +1,4 @@
-import { Gavel, Plus } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Gavel } from "lucide-react";
 import { TierBadge } from "@/components/common/Badges";
 import { cn } from "@/lib/utils";
 
@@ -8,11 +7,6 @@ export function QueuePanel({ queue, isHost, onNominate, busy, currentKey }) {
         <div className="flex h-full flex-col">
             <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
                 <p className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">Up next</p>
-                {isHost ? (
-                    <Button size="sm" variant="ghost" className="h-6 gap-1 px-1.5 text-[11px]" disabled={busy} onClick={() => onNominate("")}>
-                        <Plus className="h-3 w-3" /> Auto
-                    </Button>
-                ) : null}
             </div>
             <ul className="max-h-[420px] divide-y divide-border/40 overflow-y-auto no-scrollbar">
                 {(queue || []).length === 0 ? (
@@ -30,7 +24,7 @@ export function QueuePanel({ queue, isHost, onNominate, busy, currentKey }) {
                             {isHost ? (
                                 <button
                                     type="button"
-                                    disabled={busy}
+                                    disabled={busy || !!currentKey}
                                     onClick={() => onNominate(p.player_key)}
                                     className="rounded border border-border/70 p-1 text-muted-foreground transition hover:border-primary/50 hover:text-primary disabled:opacity-40"
                                     title="Nominate"

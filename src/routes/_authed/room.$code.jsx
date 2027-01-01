@@ -346,7 +346,7 @@ function AuctionView({
                 <div className="rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-[12.5px] text-accent">Auction paused by the Host. The countdown is frozen until the Host resumes.</div>
             ) : null}
             <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,230px)_minmax(0,1fr)_minmax(0,280px)]">
-                <div className="order-3 space-y-3 lg:order-1">
+                <div className="order-3 min-w-0 space-y-3 lg:order-1">
                     <SectionCard title="Pool" bodyClassName="p-0">
                         <div className="grid grid-cols-3 divide-x divide-border/50 text-center">
                             <div className="py-2"><p className="num text-[15px] font-semibold">{poolStats?.available ?? 0}</p><p className="text-[9.5px] uppercase tracking-wider text-muted-foreground">Left</p></div>
@@ -359,7 +359,7 @@ function AuctionView({
                     </div>
                 </div>
 
-                <div className="order-1 space-y-3 lg:order-2">
+                <div className="order-1 min-w-0 space-y-3 lg:order-2">
                     <RoomWidgetBoundary name="player bidding panel" fallback="The player bidding panel could not render. Refresh the room to restore it.">
                         <BidSummaryCards room={room} highestBidder={highestBidder} />
                         <PlayerLotCard player={openLot || room.current_lot_status === "settled" ? lot : null} compact />
@@ -371,62 +371,9 @@ function AuctionView({
                             />
                         ) : null}
                     </RoomWidgetBoundary>
-
-                    {isHost ? (
-                        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card/50 px-3 py-2">
-                            <span className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">Auctioner controls</span>
-                            <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy || !isLive || openLot} onClick={() => onNominate("")}>
-                                <Gavel className="h-3.5 w-3.5" /> Nominate next
-                            </Button>
-                            {isLive ? (
-                                <>
-                                    <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onPause}>
-                                        <Pause className="h-3.5 w-3.5" /> Pause auction
-                                    </Button>
-                                    {bidderHoldActive ? (
-                                        <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onResume}>
-                                            <Play className="h-3.5 w-3.5" /> Cancel bidder hold
-                                        </Button>
-                                    ) : null}
-                                </>
-                            ) : (
-                                <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onResume}>
-                                    <Play className="h-3.5 w-3.5" /> {room.status === "AUCTION_HELD" ? "Release hold" : "Resume"}
-                                </Button>
-                            )}
-                            {openLot && isLive && remaining <= 0 ? (
-                                <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onSettle}>
-                                    <Timer className="h-3.5 w-3.5" /> Close lot
-                                </Button>
-                            ) : null}
-                            {openLot && isLive ? (
-                                <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={() => {
-                                    if (confirm("Mark this player unsold and move to the next player?")) onSkip(true);
-                                }}>
-                                    <Square className="h-3.5 w-3.5" /> Mark unsold
-                                </Button>
-                            ) : null}
-                            {!openLot && !queue?.length ? (
-                                <span className="text-[10.5px] text-muted-foreground">No available players remain. Start the unsold round or end the auction.</span>
-                            ) : null}
-                            {canEnd ? (
-                                <Button size="sm" variant="destructive" className="gap-1.5" disabled={!!busy} onClick={onFinalize}>
-                                    <Square className="h-3.5 w-3.5" /> {canForceEnd ? "Force end auction" : "End auction"}
-                                </Button>
-                            ) : null}
-                            <Button asChild size="sm" variant="ghost" className="ml-auto gap-1 text-[11.5px]">
-                                <Link to="/room/$code/results" params={{ code }}>Results <ArrowRight className="h-3 w-3" /></Link>
-                            </Button>
-                        </div>
-                    ) : (
-                        <div className="flex items-center justify-between rounded-xl border border-border/70 bg-card/50 px-3 py-2 text-[11.5px] text-muted-foreground">
-                            <span>Your team: <span className="text-foreground">{myTeam}</span></span>
-                            <Link to="/room/$code/results" params={{ code }} className="flex items-center gap-1 text-primary">Results <ArrowRight className="h-3 w-3" /></Link>
-                        </div>
-                    )}
                 </div>
 
-                <div className="order-2 space-y-3 lg:order-3">
+                <div className="order-2 min-w-0 space-y-3 lg:order-3">
                     <SectionCard title="Teams" bodyClassName="p-2">
                         <RoomWidgetBoundary name="team board"><TeamBoard participants={participants} room={room} meId={me?.id} isHost={isHost} onHold={onHold} squadRows={analyticsData?.teamSquads || []} availablePoolCount={availablePoolCount} myMaxBid={maxBid} /></RoomWidgetBoundary>
                     </SectionCard>
@@ -435,6 +382,66 @@ function AuctionView({
                     </SectionCard>
                 </div>
             </div>
+
+            {isHost ? (
+                <section className="rounded-xl border border-primary/25 bg-primary/[0.03] p-3">
+                    <div className="mb-2">
+                        <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em]">Auctioneer controls</h2>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            {openLot ? "Manage the current player before nominating another." : "Choose a random available player or manage the auction."}
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button size="sm" variant="default" className="gap-1.5" disabled={!!busy || !isLive || openLot || availablePoolCount === 0} onClick={() => onNominate("")}>
+                            <Gavel className="h-3.5 w-3.5" /> Pick random player
+                        </Button>
+                        {isLive ? (
+                            <>
+                                <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onPause}>
+                                    <Pause className="h-3.5 w-3.5" /> Pause auction
+                                </Button>
+                                {bidderHoldActive ? (
+                                    <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onResume}>
+                                        <Play className="h-3.5 w-3.5" /> Cancel bidder hold
+                                    </Button>
+                                ) : null}
+                            </>
+                        ) : (
+                            <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onResume}>
+                                <Play className="h-3.5 w-3.5" /> {room.status === "AUCTION_HELD" ? "Release hold" : "Resume"}
+                            </Button>
+                        )}
+                        {openLot && isLive && remaining <= 0 ? (
+                            <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={onSettle}>
+                                <Timer className="h-3.5 w-3.5" /> Close lot
+                            </Button>
+                        ) : null}
+                        {openLot && isLive ? (
+                            <Button size="sm" variant="outline" className="gap-1.5" disabled={!!busy} onClick={() => {
+                                if (confirm("Mark this player unsold and move to the next player?")) onSkip(true);
+                            }}>
+                                <Square className="h-3.5 w-3.5" /> Mark unsold
+                            </Button>
+                        ) : null}
+                        {!openLot && !queue?.length ? (
+                            <span className="text-[10.5px] text-muted-foreground">No available players remain. Start the unsold round or end the auction.</span>
+                        ) : null}
+                        {canEnd ? (
+                            <Button size="sm" variant="destructive" className="gap-1.5" disabled={!!busy} onClick={onFinalize}>
+                                <Square className="h-3.5 w-3.5" /> {canForceEnd ? "Force end auction" : "End auction"}
+                            </Button>
+                        ) : null}
+                        <Button asChild size="sm" variant="ghost" className="gap-1 text-[11.5px] sm:ml-auto">
+                            <Link to="/room/$code/results" params={{ code }}>Results <ArrowRight className="h-3 w-3" /></Link>
+                        </Button>
+                    </div>
+                </section>
+            ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card/50 px-3 py-2 text-[11.5px] text-muted-foreground">
+                    <span>Your team: <span className="text-foreground">{myTeam}</span></span>
+                    <Link to="/room/$code/results" params={{ code }} className="flex items-center gap-1 text-primary">Results <ArrowRight className="h-3 w-3" /></Link>
+                </div>
+            )}
 
             {isHost ? <UnsoldRoundPanel room={room} participants={participants} analyticsData={analyticsData} poolStats={poolStats} onNominate={onNominate} onStartUnsold={onStartUnsold} onFinalize={onFinalize} busy={busy} /> : null}
             <LiveAuctionAssistant room={room} participants={participants} analyticsData={analyticsData} poolStats={poolStats} me={me} maxBid={maxBid} availablePoolCount={availablePoolCount} onRefresh={onRefresh} />
