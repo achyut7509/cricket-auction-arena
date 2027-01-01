@@ -13,13 +13,13 @@ const tableName = (name) => {
 };
 const db = () => postgresDatabase(env);
 // Runtime schema checks are idempotent and all table names come from TABLES.
-let schemaReady;
+let schemaReady = false;
 async function ensureColumn(D, table, column, definition) {
   await D.prepare(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`).run();
 }
 async function ensureDatabaseSchema(D) {
-  if (schemaReady) return schemaReady;
-  schemaReady = (async () => {
+  if (schemaReady) return;
+  await (async () => {
     await D.prepare(`CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT,
@@ -70,14 +70,14 @@ async function ensureDatabaseSchema(D) {
     await D.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS entity_auctionbid_idempotency_unique_idx
       ON entity_auctionbid(json_extract(data, '$.room_id'), json_extract(data, '$.idempotency_key'))
       WHERE json_extract(data, '$.idempotency_key') IS NOT NULL AND json_extract(data, '$.idempotency_key') != ''`).run();
-  })().catch((error) => { schemaReady = undefined; throw error; });
-  return schemaReady;
+  })();
+  schemaReady = true;
 }
 
-const entitySchemaReady = new Map();
+const entitySchemaReady = new Set();
 async function ensureEntityTable(D, table) {
-  if (!entitySchemaReady.has(table)) {
-    const pending = (async () => {
+  if (entitySchemaReady.has(table)) return;
+  await (async () => {
       await D.prepare(`CREATE TABLE IF NOT EXISTS ${table} (
         id TEXT PRIMARY KEY,
         data JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -105,10 +105,8 @@ async function ensureEntityTable(D, table) {
           ON entity_scoringconfiguration(json_extract(data, '$.format'), json_extract(data, '$.version'))
           WHERE json_extract(data, '$.format') IS NOT NULL AND json_extract(data, '$.version') IS NOT NULL`).run();
       }
-    })().catch((error) => { entitySchemaReady.delete(table); throw error; });
-    entitySchemaReady.set(table, pending);
-  }
-  return entitySchemaReady.get(table);
+  })();
+  entitySchemaReady.add(table);
 }
 const parse = (row) => row ? ({ id: row.id, ...(typeof row.data === 'string' ? JSON.parse(row.data) : row.data), created_date: row.created_date, updated_date: row.updated_date }) : null;
 const json = (value) => JSON.stringify(value ?? {});
@@ -315,9 +313,11 @@ export async function loginUser(identifier,password) {
       }
       if(!u) u=await findHost();
     }
+    if (!u && !HOST_PASSWORD) {
+      throw new Error('Global Super Admin bootstrap is not configured. Set SUPER_ADMIN_PASSWORD in the Worker environment.');
+    }
     if(u && String(u.username || '').toLowerCase()===HOST_USERNAME && u.role!=='GLOBAL_SUPER_ADMIN') { await db().prepare('UPDATE users SET role=? WHERE id=?').bind('GLOBAL_SUPER_ADMIN',u.id).run(); u.role='GLOBAL_SUPER_ADMIN'; }
     if(!u || String(u.username || '').toLowerCase()!==HOST_USERNAME || u.role!=='GLOBAL_SUPER_ADMIN' || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');
-    if (!u && !HOST_PASSWORD) throw new Error('Global Super Admin bootstrap is not configured. Set SUPER_ADMIN_PASSWORD in the Worker environment.');
   } else {
     u=await db().prepare('SELECT * FROM users WHERE email=? OR username=? LIMIT 1').bind(normalized,normalized).first();
     if(!u || await passwordHash(password,u.salt)!==u.password_hash) throw new Error('Incorrect email or password');

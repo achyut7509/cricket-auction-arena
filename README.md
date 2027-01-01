@@ -51,7 +51,9 @@ Stop writes to the source application while importing. The importer reads applic
 The dedicated Host account is provisioned automatically on first successful login:
 
 - Username: `host@123`
-- Password: `host@123456`
+- On a fresh database, set `SUPER_ADMIN_PASSWORD` in the local Worker secrets (`.dev.vars`) before first login. For a deployed Worker, set it with `wrangler secret put SUPER_ADMIN_PASSWORD`.
+
+The password is hashed into the user record at bootstrap. Migrated users keep their existing hash and must sign in with their existing password; changing the environment secret does not reset an existing account.
 
 The Host is sent directly to `/admin/players`. Player database operations are authorized by server-side role checks. Participants have no access to Host player-management server functions.
 
