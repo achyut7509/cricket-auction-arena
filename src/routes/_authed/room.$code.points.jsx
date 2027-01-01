@@ -49,10 +49,12 @@ function PointsPage() {
 
     useEffect(() => {
         let alive = true;
-        load({ data: { roomCode: code } })
-            .then((res) => { if (!alive) return; if (res.ok) setState(res); else setError(res.error); })
+        const refresh = () => load({ data: { roomCode: code } })
+            .then((res) => { if (!alive) return; if (res.ok) { setState(res); setError(""); } else setError(res.error); })
             .catch((e) => { if (alive) setError(e.message || "Could not load the leaderboards."); });
-        return () => { alive = false; };
+        refresh();
+        const timer = setInterval(refresh, 3000);
+        return () => { alive = false; clearInterval(timer); };
     }, [load, code]);
 
     if (error) return <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-5 text-sm text-destructive">{error}</div>;
@@ -64,6 +66,7 @@ function PointsPage() {
             || (testTournament ? (b.wins || 0) - (a.wins || 0) : (b.net_run_rate || 0) - (a.net_run_rate || 0)),
     );
     const fantasyRows = state.leaderboard || [];
+    const fantasyPointsRows = fantasyRows.slice().sort((a, b) => b.totalFantasyPoints - a.totalFantasyPoints);
     const podium = fantasyRows.slice(0, 3);
     const scoreCategories = [
         ["playerPerformance", "Player performance"],
@@ -128,6 +131,51 @@ function PointsPage() {
                     </div>
                 )}
             </SectionCard>
+
+            <div className="mt-4 grid gap-4 lg:grid-cols-2">
+                <SectionCard
+                    title="Squad performance leaderboard"
+                    subtitle="Dynamic overall squad rating out of 100, based on individual match performances."
+                >
+                    {fantasyRows.length === 0 ? (
+                        <p className="py-6 text-center text-[12px] text-muted-foreground">Squad ratings appear after the first completed match.</p>
+                    ) : (
+                        <ol className="divide-y divide-border/50">
+                            {fantasyRows.map((row) => (
+                                <li key={row.participantId} className="flex items-center justify-between gap-3 py-2.5">
+                                    <span className="min-w-0">
+                                        <span className="mr-2 num text-muted-foreground">{row.rank}.</span>
+                                        <span className="font-medium">{row.teamName}</span>
+                                        <span className="ml-2 text-[10.5px] text-muted-foreground">{row.bidderName}</span>
+                                    </span>
+                                    <span className="num shrink-0 font-semibold text-primary">{row.performanceScore.toFixed(2)} / 100</span>
+                                </li>
+                            ))}
+                        </ol>
+                    )}
+                </SectionCard>
+                <SectionCard
+                    title="Bidder points leaderboard"
+                    subtitle="Cumulative fantasy points earned by each bidder's squad across completed matches."
+                >
+                    {fantasyPointsRows.length === 0 ? (
+                        <p className="py-6 text-center text-[12px] text-muted-foreground">Bidder points appear after the first completed match.</p>
+                    ) : (
+                        <ol className="divide-y divide-border/50">
+                            {fantasyPointsRows.map((row, index) => (
+                                <li key={row.participantId} className="flex items-center justify-between gap-3 py-2.5">
+                                    <span className="min-w-0">
+                                        <span className="mr-2 num text-muted-foreground">{index + 1}.</span>
+                                        <span className="font-medium">{row.bidderName}</span>
+                                        <span className="ml-2 text-[10.5px] text-muted-foreground">{row.teamName}</span>
+                                    </span>
+                                    <span className="num shrink-0 font-semibold">{row.totalFantasyPoints.toFixed(1)} pts</span>
+                                </li>
+                            ))}
+                        </ol>
+                    )}
+                </SectionCard>
+            </div>
 
             <SectionCard
                 title="Bidder performance leaderboard"

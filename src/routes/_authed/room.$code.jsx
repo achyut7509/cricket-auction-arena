@@ -1,12 +1,12 @@
 import { createFileRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { Component, useEffect, useMemo, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import {
     Activity, AlertTriangle, ArrowLeft, ArrowRight, Coins, Gavel, Info, Loader2, Pause, Play, Square, Timer, Trophy, Users,
 } from "lucide-react";
 import {
-    finalizeAuction, joinRoom, leaveRoom, nominatePlayer, pauseAuction, placeBid, requestBidderHold, resumeAuction, setBidderHold, settleLot, skipOrUnsoldPlayer, startAuction, startUnsoldRound, submitSealedBid,
+    finalizeAuction, joinRoom, leaveRoom, nominatePlayer, pauseAuction, placeBid, requestBidderHold, resumeAuction, setBidderHold, settleLot, simulateRoomMatch, skipOrUnsoldPlayer, startAuction, startUnsoldRound, submitSealedBid,
 } from "@/lib/server-fns";
 import { useCountdown, useRoomState } from "@/hooks/useRoomState";
 import { PageHeader, SectionCard } from "@/components/common/Kit";
@@ -15,6 +15,7 @@ import { PlayerLotCard } from "@/components/auction/PlayerLotCard";
 import { BidConsole } from "@/components/auction/BidConsole";
 import { BidSummaryCards } from "@/components/auction/BidSummaryCards";
 import { getRoomBidIncrement } from "@/lib/bid-rules";
+import { getLeadershipDeadline } from "@/lib/auction-calculations";
 import { TeamBoard } from "@/components/auction/TeamBoard";
 import { LiveAuctionAssistant } from "@/components/auction/LiveAuctionAssistant";
 import { QueuePanel } from "@/components/auction/QueuePanel";
@@ -74,6 +75,7 @@ function RoomPageContent() {
     const { state, error, loading, refresh, serverOffset } = useRoomState(code);
     const [busy, setBusy] = useState("");
     const [forceConfirmOpen, setForceConfirmOpen] = useState(false);
+    const automaticRun = useRef(false);
 
     useEffect(() => {
         if (!error || (!error.toLowerCase().includes("deleted") && !error.toLowerCase().includes("removed") && !error.toLowerCase().includes("terminated"))) return;
@@ -95,6 +97,33 @@ function RoomPageContent() {
     const startUnsold = useServerFn(startUnsoldRound);
     const skipOrUnsold = useServerFn(skipOrUnsoldPlayer);
     const leave = useServerFn(leaveRoom);
+    const simulate = useServerFn(simulateRoomMatch);
+
+    useEffect(() => {
+        const room = state?.room;
+        const canAutomaticallyRun = (state?.me && !state.me.is_spectator && state.me.participant_role !== "spectator") || state?.isHost;
+        if (!room || !canAutomaticallyRun || !["AUCTION_COMPLETED", "MATCH_SIMULATION"].includes(room.status)) return undefined;
+
+        const runNextFixture = async () => {
+            if (room.status !== "MATCH_SIMULATION" && Date.now() < getLeadershipDeadline(room)) return;
+            if (automaticRun.current) return;
+            automaticRun.current = true;
+            try {
+                const result = await simulate({ data: { roomCode: code, automatic: true } });
+                if (!result.ok && result.code !== "LEADERSHIP_SELECTION_OPEN") {
+                    toast.error(result.error || "Automatic tournament simulation failed.");
+                }
+                await refresh();
+            } catch (e) {
+                toast.error(e.message || "Automatic tournament simulation failed.");
+            } finally {
+                automaticRun.current = false;
+            }
+        };
+        const timer = setInterval(runNextFixture, 2000);
+        runNextFixture();
+        return () => clearInterval(timer);
+    }, [code, refresh, simulate, state?.isHost, state?.me, state?.room?.ended_at, state?.room?.leadership_deadline_at, state?.room?.status]);
 
     if (loading) {
         return <div className="space-y-3"><Skeleton className="h-14 rounded-xl" /><div className="grid gap-3 lg:grid-cols-3"><Skeleton className="h-80 rounded-xl" /><Skeleton className="h-80 rounded-xl lg:col-span-2" /></div></div>;
@@ -525,7 +554,18 @@ function UnsoldRoundPanel({ room, participants, analyticsData, poolStats, onNomi
 }
 
 function CompletedView({ room, participants, isHost, poolStats, analyticsData, code, busy, onStartUnsold, onNominate, onFinalize }) {
+    const [now, setNow] = useState(Date.now());
     const availablePoolCount = (analyticsData?.playerPool || []).filter((player) => player.status === "available").length;
+    const bidderCount = participants.filter((participant) => !participant.is_spectator && participant.participant_role !== "spectator").length;
+    const expectedMatches = Number(room.tournament_expected_matches) || Math.floor(bidderCount * (bidderCount - 1) / 2);
+    const completedMatches = Number(room.matches_played) || 0;
+    const tournamentComplete = room.tournament_status === "COMPLETED" || room.status === "COMPLETED";
+    const progress = expectedMatches ? Math.min(100, (completedMatches / expectedMatches) * 100) : 0;
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    const leadershipSeconds = Math.max(0, Math.ceil((getLeadershipDeadline(room) - now) / 1000));
     return (
         <div className="space-y-4">
             <div className="rounded-xl border border-border/70 bg-gradient-to-br from-secondary/50 to-card p-6">
@@ -534,12 +574,42 @@ function CompletedView({ room, participants, isHost, poolStats, analyticsData, c
                 <p className="mt-1.5 text-[13px] text-muted-foreground">
                     {poolStats?.totalUnsold ?? poolStats?.unsold ?? 0} players went unsold during the auction.
                 </p>
+                {room.tournament_status === "LEADERSHIP_SELECTION" ? (
+                    <p className="mt-3 flex items-center gap-2 text-[12px] font-medium text-accent">
+                        <Timer className="h-4 w-4" />
+                        {leadershipSeconds
+                            ? `Captain and vice-captain selection closes in ${Math.floor(leadershipSeconds / 60)}:${String(leadershipSeconds % 60).padStart(2, "0")}.`
+                            : "Selection closed. The tournament is starting automatically."}
+                    </p>
+                ) : null}
                 <div className="mt-5 flex flex-wrap gap-2">
                     <Button asChild className="gap-1.5"><Link to="/room/$code/results" params={{ code }}>Auction results <ArrowRight className="h-4 w-4" /></Link></Button>
-                    <Button asChild variant="outline" className="gap-1.5"><Link to="/room/$code/match" params={{ code }}><Activity className="h-4 w-4" /> Match simulation</Link></Button>
+                    <Button asChild variant="outline" className="gap-1.5"><Link to="/room/$code/match" params={{ code }}><Activity className="h-4 w-4" /> Choose captains &amp; view progress</Link></Button>
                     <Button asChild variant="outline" className="gap-1.5"><Link to="/room/$code/points" params={{ code }}><Trophy className="h-4 w-4" /> Leaderboards</Link></Button>
                 </div>
             </div>
+            {room.tournament_status !== "NOT_STARTED" ? (
+                <SectionCard
+                    title={tournamentComplete ? "Tournament complete" : "Round-robin progress"}
+                    subtitle={`${completedMatches} of ${expectedMatches} fixtures completed`}
+                >
+                    <div className="space-y-3">
+                        <div className="h-2 overflow-hidden rounded-full bg-secondary">
+                            <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${progress}%` }} />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                            <span className="text-muted-foreground">
+                                {tournamentComplete ? "Final squad and bidder standings are ready." : "Captain selection and match simulations advance automatically."}
+                            </span>
+                            <Button asChild size="sm" variant="outline">
+                                <Link to={tournamentComplete ? "/room/$code/points" : "/room/$code/match"} params={{ code }}>
+                                    {tournamentComplete ? "View final leaderboards" : "Open live progress"}
+                                </Link>
+                            </Button>
+                        </div>
+                    </div>
+                </SectionCard>
+            ) : null}
             {isHost && (analyticsData?.playerPool || []).some((player) => player.status === "unsold" && !player.sold_to && !player.winning_participant_id) ? <UnsoldRoundPanel room={room} participants={participants} analyticsData={analyticsData} poolStats={poolStats} onNominate={onNominate} onStartUnsold={onStartUnsold} onFinalize={onFinalize} busy={busy} /> : null}
             <SectionCard title="Teams" bodyClassName="p-2">
                 <TeamBoard participants={participants} room={room} meId={null} squadRows={analyticsData?.teamSquads || []} availablePoolCount={availablePoolCount} />

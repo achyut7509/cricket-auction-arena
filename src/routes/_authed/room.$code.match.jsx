@@ -2,8 +2,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { Activity, ArrowLeft, Loader2, Play, Trophy } from "lucide-react";
-import { getRoomLeaderboard, getRoomState, setLineup, simulateRoomMatch } from "@/lib/server-fns";
+import { Activity, ArrowLeft, CheckCircle2, Clock3, Loader2, Trophy } from "lucide-react";
+import { getRoomLeaderboard, getRoomState, setLineup } from "@/lib/server-fns";
+import { getLeadershipDeadline } from "@/lib/auction-calculations";
 import { PageHeader, SectionCard, EmptyState } from "@/components/common/Kit";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -19,16 +20,12 @@ function MatchHubPage() {
     const load = useServerFn(getRoomState);
     const loadLeaderboard = useServerFn(getRoomLeaderboard);
     const saveLineup = useServerFn(setLineup);
-    const simulate = useServerFn(simulateRoomMatch);
     const [state, setState] = useState(null);
-    const [teamA, setTeamA] = useState("");
-    const [teamB, setTeamB] = useState("");
     const [captainKey, setCaptainKey] = useState("");
     const [viceCaptainKey, setViceCaptainKey] = useState("");
-    const [format, setFormat] = useState("T20");
-    const [busy, setBusy] = useState(false);
     const [lineupBusy, setLineupBusy] = useState(false);
     const [error, setError] = useState("");
+    const [now, setNow] = useState(Date.now());
 
     const refresh = async () => {
         const [roomState, leaderboard] = await Promise.all([
@@ -52,11 +49,19 @@ function MatchHubPage() {
     }, [state?.mySquad]);
 
     useEffect(() => {
-        const tournamentFormat = state?.room?.tournament_format || state?.room?.match_format;
-        if (tournamentFormat && ["T10", "T20", "ODI", "Test"].includes(tournamentFormat)) {
-            setFormat(tournamentFormat);
-        }
-    }, [state?.room?.tournament_format, state?.room?.match_format]);
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, []);
+
+    useEffect(() => {
+        if (!["AUCTION_COMPLETED", "MATCH_SIMULATION"].includes(state?.room?.status)) return undefined;
+        const timer = setInterval(() => {
+            refresh().catch((e) => setError(e.message || "Could not refresh tournament progress."));
+        }, 2000);
+        return () => clearInterval(timer);
+        // refresh is stable for the current room and intentionally omitted to avoid resetting the poll interval.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [code, state?.room?.status]);
 
     const saveLeadership = async () => {
         setError("");
@@ -80,37 +85,25 @@ function MatchHubPage() {
         }
     };
 
-    const run = async () => {
-        setError("");
-        if (!teamA || !teamB) { setError("Pick both teams."); return; }
-        setBusy(true);
-        try {
-            const res = await simulate({ data: { roomCode: code, teamAId: teamA, teamBId: teamB, format } });
-            if (!res.ok) { setError(res.error); return; }
-            toast.success(res.resultText);
-            await refresh();
-        } catch (e) {
-            setError(e.message || "Simulation failed.");
-        } finally {
-            setBusy(false);
-        }
-    };
-
     if (!state) return <div className="space-y-3"><Skeleton className="h-12 rounded-xl" /><Skeleton className="h-64 rounded-xl" /></div>;
-    const { room, participants, matches = [], isHost } = state;
+    const { room, participants, matches = [] } = state;
     const ready = ["AUCTION_COMPLETED", "MATCH_SIMULATION", "COMPLETED"].includes(room.status);
     const fullTeams = participants.filter((p) => (p.players_count || 0) === room.squad_size);
-    const hasPlayed = (first, second) => matches.some((match) =>
-        [match.team_a_id, match.team_b_id].sort().join(":") === [first, second].sort().join(":"),
-    );
-    const teamAOptions = fullTeams.filter((team) =>
-        fullTeams.some((opponent) => opponent.id !== team.id && !hasPlayed(team.id, opponent.id)),
-    );
-    const teamBOptions = fullTeams.filter((team) =>
-        team.id !== teamA && (!teamA || !hasPlayed(teamA, team.id)),
-    );
     const tournamentComplete = state.isFinal || room.tournament_status === "COMPLETED";
     const mySquad = state.mySquad || [];
+    const selectionSeconds = Math.max(0, Math.ceil((getLeadershipDeadline(room) - now) / 1000));
+    const completedFixtures = new Set(matches
+        .filter((match) => String(match.status || "").toLowerCase() === "completed")
+        .map((match) => [match.team_a_id, match.team_b_id].sort().join(":")));
+    const activeMatch = matches.find((match) => String(match.status || "").toLowerCase() !== "completed");
+    const fixtures = fullTeams.flatMap((first, index) => fullTeams.slice(index + 1).map((second) => ({
+        key: [first.id, second.id].sort().join(":"),
+        first: first.team_name,
+        second: second.team_name,
+    })));
+    const completedCount = state.completedMatches || completedFixtures.size;
+    const expectedCount = state.expectedMatches || fixtures.length;
+    const progress = expectedCount ? Math.min(100, (completedCount / expectedCount) * 100) : 0;
 
     return (
         <div>
@@ -136,96 +129,84 @@ function MatchHubPage() {
                     <p className={`rounded-lg border px-3 py-2 text-[11px] font-semibold tracking-wide ${tournamentComplete ? "border-primary/40 bg-primary/10 text-primary" : "border-accent/40 bg-accent/10 text-accent"}`}>
                         {tournamentComplete
                             ? "FINAL TOURNAMENT — ALL ROUND-ROBIN FIXTURES COMPLETED"
-                            : `PROVISIONAL RANKINGS — ${state.completedMatches || 0} / ${state.expectedMatches || 0} MATCHES COMPLETED`}
+                            : `LIVE TOURNAMENT PROGRESS — ${completedCount} / ${expectedCount} MATCHES COMPLETED`}
                     </p>
-                    <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
+                    <div className="grid gap-4 lg:grid-cols-2">
                     {state.me && !state.me.is_spectator && room.status === "AUCTION_COMPLETED" ? (
-                        <SectionCard title="Finalize your leadership" subtitle="Select one captain (2×) and a different vice-captain (1.5×) before the tournament starts.">
+                        <SectionCard title="Captain and vice-captain" subtitle="Choose your leaders before the 60-second window closes; missing choices are assigned automatically.">
                             {mySquad.length < 2 ? (
                                 <p className="py-4 text-center text-[12px] text-muted-foreground">A two-player squad is needed to choose both leaders.</p>
                             ) : (
                                 <div className="space-y-3">
+                                    <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold ${selectionSeconds ? "border-accent/40 bg-accent/10 text-accent" : "border-primary/40 bg-primary/10 text-primary"}`}>
+                                        <Clock3 className="h-4 w-4" />
+                                        {selectionSeconds ? `Automatic start in ${Math.floor(selectionSeconds / 60)}:${String(selectionSeconds % 60).padStart(2, "0")}` : "Selection closed — applying defaults and starting"}
+                                    </div>
                                     <div className="grid gap-2 sm:grid-cols-2">
                                         <div className="space-y-1.5">
                                             <p className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Captain · 2×</p>
-                                            <Select value={captainKey} onValueChange={setCaptainKey}>
+                                            <Select value={captainKey} onValueChange={setCaptainKey} disabled={!selectionSeconds || lineupBusy}>
                                                 <SelectTrigger><SelectValue placeholder="Choose captain" /></SelectTrigger>
                                                 <SelectContent>{mySquad.map((player) => <SelectItem key={player.player_key} value={player.player_key}>{player.player_name}</SelectItem>)}</SelectContent>
                                             </Select>
                                         </div>
                                         <div className="space-y-1.5">
                                             <p className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Vice-captain · 1.5×</p>
-                                            <Select value={viceCaptainKey} onValueChange={setViceCaptainKey}>
+                                            <Select value={viceCaptainKey} onValueChange={setViceCaptainKey} disabled={!selectionSeconds || lineupBusy}>
                                                 <SelectTrigger><SelectValue placeholder="Choose vice-captain" /></SelectTrigger>
                                                 <SelectContent>{mySquad.map((player) => <SelectItem key={player.player_key} value={player.player_key}>{player.player_name}</SelectItem>)}</SelectContent>
                                             </Select>
                                         </div>
                                     </div>
                                     {error ? <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">{error}</p> : null}
-                                    <Button className="w-full" disabled={lineupBusy} onClick={saveLeadership}>
+                                        <Button className="w-full" disabled={lineupBusy || !selectionSeconds} onClick={saveLeadership}>
                                         {lineupBusy ? "Saving…" : "Save captain and vice-captain"}
                                     </Button>
                                 </div>
                             )}
                         </SectionCard>
                     ) : null}
-                    {isHost && !tournamentComplete ? (
-                        <SectionCard title="Simulate a match">
+                        <SectionCard title={tournamentComplete ? "Tournament complete" : "Round-robin simulation"} subtitle="Fixtures run automatically in order after the captain-selection timer expires.">
                             <div className="space-y-3">
-                                <div className="grid gap-2 sm:grid-cols-2">
-                                    <div className="space-y-1.5">
-                                        <p className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Team A</p>
-                                        <Select value={teamA} onValueChange={setTeamA}>
-                                            <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                                            <SelectContent>{teamAOptions.map((p) => <SelectItem key={p.id} value={p.id}>{p.team_name}</SelectItem>)}</SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <p className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Team B</p>
-                                        <Select value={teamB} onValueChange={setTeamB}>
-                                            <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                                            <SelectContent>{teamBOptions.map((p) => <SelectItem key={p.id} value={p.id}>{p.team_name}</SelectItem>)}</SelectContent>
-                                        </Select>
-                                    </div>
+                                <div className="flex items-center justify-between gap-3 text-[12px]">
+                                    <span className="text-muted-foreground">{tournamentComplete ? "All scheduled fixtures are complete." : activeMatch ? `Simulating ${activeMatch.team_a_name} vs ${activeMatch.team_b_name}` : "Waiting for the selection timer to expire."}</span>
+                                    {tournamentComplete ? <CheckCircle2 className="h-4 w-4 text-primary" /> : <Loader2 className="h-4 w-4 animate-spin text-accent" />}
                                 </div>
-                                <div className="space-y-1.5">
-                                    <p className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Format</p>
-                                    <Select value={format} onValueChange={setFormat}>
-                                        <SelectTrigger disabled={!!(room.tournament_format || room.match_format)}><SelectValue /></SelectTrigger>
-                                        <SelectContent>
-                                            <SelectItem value="T10">T10 — 10 overs</SelectItem>
-                                            <SelectItem value="T20">T20 — 20 overs</SelectItem>
-                                            <SelectItem value="ODI">ODI — 50 overs</SelectItem>
-                                            <SelectItem value="Test">Test — four innings</SelectItem>
-                                        </SelectContent>
-                                    </Select>
+                                <div className="h-2 overflow-hidden rounded-full bg-secondary">
+                                    <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${progress}%` }} />
                                 </div>
+                                <p className="num text-right text-[11px] text-muted-foreground">{completedCount} / {expectedCount} matches</p>
                                 {error ? <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">{error}</p> : null}
-                                <Button className="w-full gap-1.5" disabled={busy} onClick={run}>
-                                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-                                    {busy ? "Simulating…" : "Start match simulation"}
-                                </Button>
-                                {fullTeams.length < 2 ? (
-                                    <p className="text-[11.5px] text-accent">At least two complete squads are needed.</p>
-                                ) : null}
+                                {tournamentComplete ? <Button asChild className="w-full"><Link to="/room/$code/points" params={{ code }}>View final leaderboards</Link></Button> : null}
                             </div>
                         </SectionCard>
-                    ) : isHost ? (
-                        <SectionCard title="Tournament complete">
-                            <p className="py-6 text-center text-[12.5px] text-muted-foreground">All scheduled round-robin fixtures have been simulated.</p>
+                        <SectionCard title="Fixture progress" subtitle={`${fixtures.length} scheduled matches`} className="lg:col-span-2" bodyClassName="p-0">
+                            {fixtures.length === 0 ? (
+                                <p className="px-4 py-8 text-center text-[12.5px] text-muted-foreground">At least two complete bidder squads are required.</p>
+                            ) : (
+                                <ul className="grid gap-px bg-border/50 sm:grid-cols-2 lg:grid-cols-3">
+                                    {fixtures.map((fixture, index) => {
+                                        const played = completedFixtures.has(fixture.key);
+                                        const active = activeMatch && [activeMatch.team_a_id, activeMatch.team_b_id].sort().join(":") === fixture.key;
+                                        return (
+                                            <li key={fixture.key} className="flex items-center justify-between gap-2 bg-card px-3 py-2.5 text-[11.5px]">
+                                                <span><span className="mr-2 num text-muted-foreground">{index + 1}.</span>{fixture.first} <span className="text-muted-foreground">vs</span> {fixture.second}</span>
+                                                <span className={played ? "text-primary" : active ? "text-accent" : "text-muted-foreground"}>
+                                                    {played ? "Complete" : active ? "Live" : "Scheduled"}
+                                                </span>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            )}
                         </SectionCard>
-                    ) : (
-                        <SectionCard title="Waiting on the host">
-                            <p className="py-6 text-center text-[12.5px] text-muted-foreground">Only the host can start a simulation.</p>
-                        </SectionCard>
-                    )}
 
-                    <SectionCard title="Match history" subtitle={`${matches.length} simulated`} bodyClassName="p-0">
-                        {matches.length === 0 ? (
+                        <SectionCard title="Match history" subtitle={`${completedFixtures.size} completed`} bodyClassName="p-0" className="lg:col-span-2">
+                            {matches.filter((match) => String(match.status || "").toLowerCase() === "completed").length === 0 ? (
                             <p className="px-4 py-10 text-center text-[12.5px] text-muted-foreground">No matches yet.</p>
                         ) : (
                             <ul className="divide-y divide-border/50">
-                                {matches.map((m) => (
+                                    {matches.filter((match) => String(match.status || "").toLowerCase() === "completed").map((m) => (
                                     <li key={m.id}>
                                         <Link to="/room/$code/match/$matchId" params={{ code, matchId: m.id }} className="block px-4 py-3 transition hover:bg-secondary/40">
                                             <div className="flex items-center justify-between gap-2">

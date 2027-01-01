@@ -84,6 +84,11 @@ export function calculateBidderHoldState(room = {}) {
     };
 }
 
+export function getLeadershipDeadline(room = {}) {
+    return normalizeEpochMilliseconds(room.leadership_deadline_at)
+        || normalizeEpochMilliseconds(room.ended_at) + 60_000;
+}
+
 export function createBidderHoldPatch(room, now, heldBy) {
     const holdState = calculateBidderHoldState(room);
     const lotEndsAt = normalizeEpochMilliseconds(room.lot_ends_at);

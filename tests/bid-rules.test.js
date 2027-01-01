@@ -2,7 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { getNextMinimumBid, getSuggestedBids, getQuickBidCards, getBidIncrementValidation, isValidIncrementBid, isFinalRequiredSlot, getLotEndAfterBid, getInitialOpenBidDeadline, OPEN_BID_TIMER_SECONDS, getRoomBidIncrement, getRoomBidValidation } from "../src/lib/bid-rules.js";
-import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, createBidderHoldPatch, calculateBidStrategy } from "../src/lib/auction-calculations.js";
+import { calculatePoolRequirement, calculateTeamPurse, calculateMaximumAffordableBid, calculateBidderHoldState, createBidderHoldPatch, calculateBidStrategy, getLeadershipDeadline } from "../src/lib/auction-calculations.js";
+
+test("leadership selection deadline is 60 seconds after auction completion unless explicitly set", () => {
+    assert.equal(getLeadershipDeadline({ ended_at: 1_700_000_000 }), 1_700_000_060_000);
+    assert.equal(getLeadershipDeadline({ ended_at: 1_700_000_000_000 }), 1_700_000_060_000);
+    assert.equal(getLeadershipDeadline({ ended_at: 1_700_000_000, leadership_deadline_at: 1_700_000_030 }), 1_700_000_030_000);
+});
 
 test("base bid options show base, plus one increment, plus two increments", () => {
     assert.deepEqual(getSuggestedBids(0, 5, 5, 100), [5, 10, 15]);
